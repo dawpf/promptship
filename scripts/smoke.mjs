@@ -49,11 +49,13 @@ try {
     server.once("error", onError);
   });
 
-  const home = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  const home = await fetch(new URL("/promptship", url), {
+    signal: AbortSignal.timeout(10_000),
+  });
   assert.equal(home.status, 200);
   assert.match(await home.text(), /<h1>PromptShip<\/h1>/);
 
-  const health = await fetch(new URL("/healthz", url), {
+  const health = await fetch(new URL("/promptship/healthz", url), {
     signal: AbortSignal.timeout(5_000),
   });
   assert.equal(health.status, 200);
@@ -62,7 +64,9 @@ try {
     status: "ok",
   });
   assert.equal(health.headers.get("cache-control"), "no-store");
-  console.log("Production smoke passed for / and /healthz.");
+  console.log(
+    "Production smoke passed for the workbench and its health endpoint.",
+  );
 } catch (error) {
   console.error(output.trim());
   throw error;

@@ -7,7 +7,7 @@ import type {
   ProjectListItem,
   Version,
 } from "../types";
-import type { buildBundle, Source } from "./bundle";
+import { buildBundle, documentFormat, type Source } from "./bundle";
 import { WorkbenchError } from "./http";
 import { checkPublication, previewUrl, publicationUrl } from "./hosting";
 
@@ -39,6 +39,7 @@ async function transaction<T>(run: (client: PoolClient) => Promise<T>) {
 }
 
 type ProjectRow = ProjectListItem & {
+  public_id: string;
   slug: string | null;
   published_version: number | null;
 };
@@ -57,7 +58,7 @@ async function ownedProject(
   lock = false,
 ) {
   const result = await client.query<ProjectRow>(
-    "SELECT id, title, slug, published_version FROM projects WHERE id = $1 AND owner_hash = $2" +
+    "SELECT id, public_id, title, slug, published_version FROM projects WHERE id = $1 AND owner_hash = $2" +
       (lock ? " FOR UPDATE" : ""),
     [projectId, owner],
   );
@@ -129,7 +130,7 @@ export async function readProject(
     slug: project.slug,
     publishedVersion: project.published_version,
     publishUrl: project.slug
-      ? (publicationUrl(project.slug)?.href ?? null)
+      ? (publicationUrl(project.public_id)?.href ?? null)
       : null,
     versions: versions.rows.map(makeVersion),
     generations: generations.rows,
@@ -257,14 +258,22 @@ export async function getPreview(key: string) {
   return result.rows[0]?.document ?? null;
 }
 
-export async function getPublished(slug: string) {
-  const result = await database().query<{ document: string }>(
-    `SELECT versions.document FROM projects
+export async function getPublished(publicId: string) {
+  const result = await database().query<{ document: string; source: Source }>(
+    `SELECT versions.document, versions.source FROM projects
      JOIN versions ON versions.project_id = projects.id AND versions.number = projects.published_version
-     WHERE projects.slug = $1`,
-    [slug],
+     WHERE projects.public_id = $1`,
+    [publicId],
   );
-  return result.rows[0]?.document ?? null;
+  const version = result.rows[0];
+  if (!version) return null;
+  return {
+    title: version.source.title,
+    document:
+      version.document.split("\n", 5)[4] === documentFormat
+        ? version.document
+        : buildBundle(version.source).document,
+  };
 }
 
 export async function publishVersion(
@@ -274,9 +283,8 @@ export async function publishVersion(
 ) {
   const db = database();
   const project = await ownedProject(db, owner, projectId);
-  const slug = project.slug;
-  const url = slug && publicationUrl(slug);
-  if (!slug || !url) throw new WorkbenchError(503, "独立发布域名尚未配置。");
+  const url = publicationUrl(project.public_id);
+  if (!url) throw new WorkbenchError(503, "独立发布域名尚未配置。");
   const exists = await db.query(
     "SELECT 1 FROM versions WHERE project_id = $1 AND number = $2",
     [projectId, version],
@@ -284,7 +292,7 @@ export async function publishVersion(
   if (!exists.rowCount) throw new WorkbenchError(404, "找不到所选版本。");
 
   try {
-    if (!(await checkPublication(url, slug))) {
+    if (!(await checkPublication(url))) {
       throw new Error("Publish probe did not match");
     }
   } catch {

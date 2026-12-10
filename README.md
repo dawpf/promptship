@@ -14,7 +14,7 @@ npm run db:migrate
 npm run dev
 ```
 
-打开 <http://localhost:3000>。本地发布链接使用 `<应用名>.localhost:3000`，由支持 `.localhost` 环回解析的浏览器访问。匿名项目通过当前浏览器的会话恢复。
+打开 <http://localhost:3000/promptship>。匿名项目通过当前浏览器的会话恢复。独立发布需要配置 `PROMPTSHIP_APPS_ORIGIN` 和对应的反向代理，集成测试会启动一个本地代理验证发布流程。
 
 测试 APK 打包时，安装 JDK 17 和 Android SDK Platform 35，设置 `JAVA_HOME`、`ANDROID_HOME`，并将 `PROMPTSHIP_APK_DIR` 配置为一个绝对路径。单独运行 `npm run apk:worker`。本地可以用调试签名验证，生产构建需为工作进程配置四个签名变量，并保留同一签名密钥供后续版本升级。
 
@@ -30,6 +30,6 @@ npm run dev
 
 - Ubuntu 上运行 Node.js 24、systemd 和 Nginx。PromptShip 使用 `/opt/promptship`、`promptship.service` 和 `127.0.0.1:3217`。
 - 操作机从指定 Git 提交构建并测试。服务器在独立目录安装锁定的运行依赖，发布时切换 `current`。健康检查失败时恢复上一版本。
-- 可访问性检查使用 `/` 和 `/healthz`。发布前还需配置工作台的数据库与模型、APK 构建进程，以及产物子域名的 HTTPS 入口。
+- 工作台使用 `/promptship`，其健康检查地址为 `/promptship/healthz`。应用与预览共用独立的 HTTPS 域名。发布前可先验证数据库和域名，实际模型生成及 APK 构建需要各自的服务端配置。
 
 服务器准备、HTTPS 配置和回退命令见 [部署手册](deploy/README.md)。

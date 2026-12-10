@@ -22,7 +22,7 @@ export async function session(create = false) {
       httpOnly: true,
       secure: process.env.PROMPTSHIP_ORIGIN?.startsWith("https:") ?? false,
       sameSite: "lax",
-      path: "/",
+      path: "/promptship",
       maxAge: 60 * 60 * 24 * 90,
     });
   }

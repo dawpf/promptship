@@ -50,7 +50,8 @@ previous=$(readlink "$current" || true)
 
 healthy() {
   local response
-  response=$(curl -fsS --max-time 2 http://127.0.0.1:3217/healthz 2>/dev/null) &&
+  response=$(curl -fsS --max-time 2 http://127.0.0.1:3217/promptship/healthz 2>/dev/null ||
+    curl -fsS --max-time 2 http://127.0.0.1:3217/healthz 2>/dev/null) &&
     [[ $response == '{"service":"promptship","status":"ok"}' ]]
 }
 

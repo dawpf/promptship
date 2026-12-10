@@ -1,69 +1,131 @@
-import { get } from "node:http";
-import { slugPattern } from "./bundle";
+import { createHash } from "node:crypto";
+import { safeText } from "./bundle";
 
-export function previewUrl(key: string) {
-  const pathname = "/preview/" + key;
-  const origin = process.env.PROMPTSHIP_PREVIEW_ORIGIN;
-  return origin ? new URL(pathname, origin).toString() : pathname;
-}
+export const publicIdPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-export function publicationUrl(slug: string) {
-  const domain = process.env.PROMPTSHIP_PUBLISH_DOMAIN;
-  if (
-    !domain ||
-    !/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/i.test(domain) ||
-    !slugPattern.test(slug)
-  ) {
-    return null;
-  }
+export function appsOrigin() {
+  const value = process.env.PROMPTSHIP_APPS_ORIGIN;
+  if (!value) return null;
+  const url = new URL(value);
   const workspace = new URL(
     process.env.PROMPTSHIP_ORIGIN ?? "http://localhost:3000",
   );
-  const url = new URL("https://" + slug + "." + domain);
-  if (domain === "localhost" && workspace.protocol === "http:") {
-    url.protocol = "http:";
-    url.port = workspace.port;
+  if (
+    url.origin === workspace.origin ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    (url.protocol !== "https:" &&
+      !(
+        url.protocol === "http:" &&
+        ["127.0.0.1", "localhost"].includes(url.hostname)
+      ))
+  ) {
+    return null;
   }
-  return url.origin === workspace.origin ||
-    url.origin === process.env.PROMPTSHIP_PREVIEW_ORIGIN
-    ? null
-    : url;
+  return url;
 }
 
-export async function checkPublication(url: URL, slug: string) {
-  const probe = new URL("/.well-known/promptship-ready", url);
-  const signal = AbortSignal.timeout(5_000);
-  if (url.protocol === "http:" && url.hostname.endsWith(".localhost")) {
-    return new Promise<boolean>((resolve, reject) => {
-      probe.hostname = "127.0.0.1";
-      get(probe, { headers: { Host: url.host }, signal }, (response) => {
-        response.resume();
-        resolve(
-          response.statusCode === 204 &&
-            response.headers["x-promptship-app"] === slug,
-        );
-      }).on("error", reject);
-    });
-  }
-  const response = await fetch(probe, {
+export function previewUrl(key: string) {
+  const host = appsOrigin();
+  const path = "/preview/" + key;
+  return host ? new URL(path, host).href : "/promptship" + path;
+}
+
+export function publicationUrl(id: string) {
+  const origin = appsOrigin();
+  return origin && publicIdPattern.test(id)
+    ? new URL("/p/" + id, origin)
+    : null;
+}
+
+export async function checkPublication(url: URL) {
+  const response = await fetch(new URL("/.well-known/promptship-ready", url), {
     redirect: "error",
     cache: "no-store",
-    signal,
+    signal: AbortSignal.timeout(5_000),
   });
   return (
-    response.status === 204 && response.headers.get("x-promptship-app") === slug
+    response.status === 204 &&
+    response.headers.get("x-promptship-app") === "ready"
   );
 }
 
-export function renderDocument(document: string, preview: boolean) {
-  const headers = new Headers({
+function htmlHeaders(csp: string) {
+  return {
     "Content-Type": "text/html; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     "Permissions-Policy":
       "camera=(), microphone=(), geolocation=(), payment=()",
+    "Content-Security-Policy": csp,
+  };
+}
+
+function frameAncestors() {
+  const workspace = new URL(
+    process.env.PROMPTSHIP_ORIGIN ?? "http://localhost:3000",
+  );
+  return "frame-ancestors 'self' " + workspace.origin;
+}
+
+export function renderDocument(document: string) {
+  return new Response(document, {
+    headers: htmlHeaders(
+      "sandbox allow-scripts allow-forms; " + frameAncestors(),
+    ),
   });
-  if (preview) headers.set("Content-Security-Policy", "sandbox allow-scripts");
-  return new Response(document, { headers });
+}
+
+const bridge = `(() => {
+  const frame = document.querySelector("iframe");
+  const storageKey = "promptship:" + location.pathname;
+  const maxSize = 131072;
+  function read() {
+    try {
+      return Object.assign(Object.create(null), JSON.parse(localStorage.getItem(storageKey) || "{}"));
+    } catch {
+      return Object.create(null);
+    }
+  }
+  window.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow || event.origin !== "null") return;
+    const message = event.data;
+    if (message?.type === "promptship:ready") {
+      frame.contentWindow.postMessage({ type: "promptship:load", storage: read() }, "*");
+    } else if (message?.type === "promptship:save" &&
+               typeof message.key === "string" && message.key.length <= 128 &&
+               typeof message.serialized === "string" && message.serialized.length <= maxSize) {
+      const storage = read();
+      storage[message.key] = message.serialized;
+      const updated = JSON.stringify(storage);
+      if (updated.length <= maxSize) {
+        try { localStorage.setItem(storageKey, updated); } catch {}
+      }
+    }
+  });
+  frame.src = location.pathname + "/document";
+})();`;
+
+const bridgeHash = createHash("sha256").update(bridge).digest("base64");
+
+export function renderPublished(title: string) {
+  const label = safeText(title);
+  const document = `<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${label}</title>
+<style>html,body{margin:0;width:100%;height:100%}iframe{display:block;border:0;width:100%;height:100%}</style>
+</head><body><iframe sandbox="allow-scripts allow-forms" title="应用内容"></iframe>
+<script>${bridge}</script></body></html>`;
+  return new Response(document, {
+    headers: htmlHeaders(
+      "default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'sha256-" +
+        bridgeHash +
+        "'; base-uri 'none'; " +
+        frameAncestors(),
+    ),
+  });
 }

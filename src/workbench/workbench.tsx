@@ -28,7 +28,7 @@ async function api<T>(
   method = "GET",
   value?: unknown,
 ): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch("/promptship" + path, {
     method,
     cache: "no-store",
     ...(value === undefined
@@ -548,7 +548,7 @@ export function Workbench() {
                   key={online}
                   src={project.publishUrl}
                   title={"线上应用 V" + online}
-                  sandbox="allow-scripts allow-same-origin"
+                  sandbox="allow-scripts allow-same-origin allow-forms"
                   referrerPolicy="no-referrer"
                 />
               </div>
@@ -564,7 +564,7 @@ export function Workbench() {
                   key={draft.previewUrl}
                   src={draft.previewUrl}
                   title={"草稿预览 V" + draft.number}
-                  sandbox="allow-scripts"
+                  sandbox="allow-scripts allow-forms"
                   referrerPolicy="no-referrer"
                 />
               </div>
@@ -652,7 +652,12 @@ export function Workbench() {
             {apkBuild?.status === "ready" && project ? (
               <a
                 className={styles.button + " " + styles.primary}
-                href={"/api/projects/" + project.id + "/apk/" + apkBuild.id}
+                href={
+                  "/promptship/api/projects/" +
+                  project.id +
+                  "/apk/" +
+                  apkBuild.id
+                }
               >
                 下载 APK
               </a>

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
-import { get } from "node:http";
+import { createServer, get } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,7 +14,25 @@ if (!databaseUrl)
     "Set PROMPTSHIP_TEST_DATABASE_URL to a migrated test database.",
   );
 const port = process.env.PROMPTSHIP_TEST_PORT ?? "4180";
-const workspace = "http://127.0.0.1:" + port;
+const workspaceOrigin = "http://127.0.0.1:" + port;
+const workspace = workspaceOrigin + "/promptship";
+const gateway = createServer((request, response) => {
+  const upstream = get(
+    workspace + request.url,
+    {
+      headers: { Host: request.headers.host },
+      signal: AbortSignal.timeout(5_000),
+    },
+    (result) => {
+      response.writeHead(result.statusCode, result.headers);
+      result.pipe(response);
+    },
+  );
+  upstream.on("error", () => response.writeHead(502).end());
+});
+gateway.listen(0, "127.0.0.1");
+await once(gateway, "listening");
+const apps = "http://127.0.0.1:" + gateway.address().port;
 const fixture = new URL("./model-fixture.mjs", import.meta.url).href;
 const apkDirectory = process.env.PROMPTSHIP_TEST_APK_DIR ?? "";
 const server = spawn(
@@ -37,9 +54,8 @@ const server = spawn(
       DATABASE_URL: databaseUrl,
       ATOMS_ROUTER_API_KEY: "fixture",
       ATOMS_ROUTER_MODEL: "fixture",
-      PROMPTSHIP_ORIGIN: workspace,
-      PROMPTSHIP_PREVIEW_ORIGIN: "",
-      PROMPTSHIP_PUBLISH_DOMAIN: "localhost",
+      PROMPTSHIP_ORIGIN: workspaceOrigin,
+      PROMPTSHIP_APPS_ORIGIN: apps,
       PROMPTSHIP_APK_DIR: apkDirectory,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -56,7 +72,7 @@ async function request(
   path,
   method = "GET",
   body,
-  origin = workspace,
+  origin = workspaceOrigin,
   credential = cookie,
 ) {
   const response = await fetch(workspace + path, {
@@ -70,27 +86,6 @@ async function request(
     signal: AbortSignal.timeout(12_000),
   });
   return response;
-}
-
-function publicRequest(url, path = "/") {
-  return new Promise((resolve, reject) => {
-    const options = {
-      headers: { Host: new URL(url).host },
-      signal: AbortSignal.timeout(5_000),
-    };
-    get(workspace + path, options, async (response) => {
-      try {
-        const chunks = [];
-        for await (const chunk of response) chunks.push(chunk);
-        resolve({
-          status: response.statusCode,
-          document: Buffer.concat(chunks).toString(),
-        });
-      } catch (error) {
-        reject(error);
-      }
-    }).on("error", reject);
-  });
 }
 
 try {
@@ -112,7 +107,7 @@ try {
   const project = await created.json();
   const path = "/api/projects/" + project.id;
   assert.equal(
-    (await request(path, "GET", undefined, workspace, "")).status,
+    (await request(path, "GET", undefined, workspaceOrigin, "")).status,
     404,
   );
   assert.equal(
@@ -139,11 +134,11 @@ try {
   );
   const first = await parallel.find((response) => response.ok).json();
   assert.equal(first.versions[0].number, 1);
-  const preview = await fetch(workspace + first.versions[0].previewUrl);
+  const preview = await fetch(first.versions[0].previewUrl);
   assert.equal(preview.status, 200);
-  assert.equal(
+  assert.match(
     preview.headers.get("content-security-policy"),
-    "sandbox allow-scripts",
+    /^sandbox allow-scripts allow-forms;/,
   );
   const firstDocument = await preview.text();
   assert.match(firstDocument, /版本 1/);
@@ -155,20 +150,33 @@ try {
     "V1 publish failed: " + (await published.clone().text()),
   );
   const live = (await published.json()).publishUrl;
-  assert.equal((await publicRequest(live)).document, firstDocument);
-  assert.equal((await publicRequest(live, "/api/projects")).status, 404);
-  assert.equal((await request("/public-app/" + slug)).status, 404);
-  const forgedHost = await fetch(workspace + "/public-app/" + slug, {
-    headers: { "x-promptship-app-host": new URL(live).host },
-  });
-  assert.equal(forgedHost.status, 404);
+  assert.match(
+    live,
+    new RegExp("^" + apps.replaceAll(".", "\\.") + "/p/[0-9a-f-]{36}$"),
+  );
+  assert.ok(!live.includes(project.id));
+  const shell = await fetch(live);
+  assert.equal(shell.status, 200);
+  assert.match(
+    await shell.text(),
+    /<iframe sandbox="allow-scripts allow-forms"/,
+  );
+  const raw = await fetch(live + "/document");
+  assert.match(
+    raw.headers.get("content-security-policy"),
+    /^sandbox allow-scripts allow-forms;/,
+  );
+  assert.equal(await raw.text(), firstDocument);
+  assert.equal((await fetch(apps + "/api/projects")).status, 404);
+  assert.equal((await fetch(apps + "/p/invalid")).status, 404);
+  assert.equal((await fetch(workspace + new URL(live).pathname)).status, 404);
 
   const invalid = await request(path + "/generate", "POST", {
     prompt: "故障",
     baseVersion: 1,
   });
   assert.equal(invalid.status, 502);
-  assert.equal((await publicRequest(live)).document, firstDocument);
+  assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
   const edited = await request(path + "/generate", "POST", {
     prompt: "更新",
     baseVersion: 1,
@@ -177,7 +185,7 @@ try {
   const second = await edited.json();
   assert.equal(second.versions[0].number, 2);
   assert.equal(second.publishedVersion, 1);
-  assert.equal((await publicRequest(live)).document, firstDocument);
+  assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
   if (apkDirectory) {
     const queued = await request(path + "/apk", "POST", { version: 2 });
     assert.equal(queued.status, 202);
@@ -193,7 +201,7 @@ try {
     assert.equal(build.status, "ready", build.detail ?? "APK build timed out");
     const apkPath = path + "/apk/" + build.id;
     assert.equal(
-      (await request(apkPath, "GET", undefined, workspace, "")).status,
+      (await request(apkPath, "GET", undefined, workspaceOrigin, "")).status,
       404,
     );
     const apk = await request(apkPath);
@@ -208,7 +216,7 @@ try {
     );
     assert.equal(
       embedded,
-      await (await fetch(workspace + second.versions[0].previewUrl)).text(),
+      await (await fetch(second.versions[0].previewUrl)).text(),
     );
     console.log(
       "APK passed: idempotent job, authorized download, and exact V2 asset bytes.",
@@ -217,7 +225,7 @@ try {
   const updated = await request(path + "/publish", "POST", { version: 2 });
   assert.equal(updated.status, 200);
   assert.equal((await updated.json()).publishUrl, live);
-  assert.match((await publicRequest(live)).document, /版本 2/);
+  assert.match(await (await fetch(live + "/document")).text(), /版本 2/);
 
   const reopen = await (await request(path)).json();
   assert.equal(
@@ -233,6 +241,7 @@ try {
   console.error(output.trim());
   throw error;
 } finally {
+  gateway.close();
   if (server.pid && server.exitCode === null && server.signalCode === null) {
     const exited = once(server, "exit");
     server.kill();

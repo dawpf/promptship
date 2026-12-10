@@ -33,23 +33,50 @@ const tags = [
 ];
 
 export const slugPattern = /^[a-z][a-z0-9-]{1,46}[a-z0-9]$/;
+export const documentFormat = '<meta name="promptship-document" content="2">';
 
 const store = `(() => {
+  const program = document.currentScript.previousElementSibling.textContent;
+  const relayed = window.parent !== window && location.pathname.endsWith("/document");
   const memory = new Map();
+  function run() {
+    const script = document.createElement("script");
+    script.textContent = program;
+    document.body.append(script);
+  }
   window.promptshipStorage = {
     get(key, fallback = null) {
       try {
-        const value = localStorage.getItem(key);
-        return value === null ? fallback : JSON.parse(value);
+        const value = memory.has(key) ? memory.get(key) : relayed ? null : localStorage.getItem(key);
+        return value == null ? fallback : JSON.parse(value);
       } catch {
-        return memory.has(key) ? memory.get(key) : fallback;
+        return fallback;
       }
     },
     set(key, value) {
-      memory.set(key, value);
-      try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+      const serialized = JSON.stringify(value);
+      if (typeof key !== "string" || serialized === undefined) return;
+      memory.set(key, serialized);
+      if (relayed) {
+        window.parent.postMessage({ type: "promptship:save", key, serialized }, location.origin);
+        return;
+      }
+      try { localStorage.setItem(key, serialized); } catch {}
     },
   };
+  if (!relayed) {
+    run();
+    return;
+  }
+  function initialize(event) {
+    if (event.source !== window.parent || event.origin !== location.origin ||
+        event.data?.type !== "promptship:load") return;
+    window.removeEventListener("message", initialize);
+    for (const [key, value] of Object.entries(event.data.storage)) memory.set(key, value);
+    run();
+  }
+  window.addEventListener("message", initialize);
+  window.parent.postMessage({ type: "promptship:ready" }, location.origin);
 })();`;
 
 function textField(
@@ -69,7 +96,7 @@ function textField(
   return value.replace(/\r\n?/g, "\n").trim();
 }
 
-function safeText(value: string) {
+export function safeText(value: string) {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -172,11 +199,12 @@ export function buildBundle(value: unknown) {
     '<html lang="zh-CN"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta http-equiv="Content-Security-Policy" content="' + csp + '">',
+    documentFormat,
     "<title>" + safeText(source.title) + "</title>",
     "<style>" + source.css + "</style></head><body>",
     body,
-    "<script>" + store + "</script>",
-    "<script>" + source.js + "</script></body></html>",
+    '<script type="text/plain">' + source.js + "</script>",
+    "<script>" + store + "</script></body></html>",
   ].join("\n");
   return {
     source,
