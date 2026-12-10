@@ -26,7 +26,7 @@ git -C "$repo" archive "$revision" | tar -x -C "$staging/source"
   export NEXT_TELEMETRY_DISABLED=1
   npm ci --no-audit --no-fund
   npm run check
-  tar -czf "$staging/release.tar.gz" --exclude=.next/cache \
+  COPYFILE_DISABLE=1 tar --no-xattrs -czf "$staging/release.tar.gz" --exclude=.next/cache \
     .next package.json package-lock.json next.config.mjs
 )
 
