@@ -1,23 +1,35 @@
 # PromptShip
 
-从自然语言生成可交互应用的工作台。当前版本提供 Next.js 基础站点和部署验证入口。
+从自然语言生成可交互应用的工作台。每次成功生成保存为一个版本，可以在工作台预览、发布为独立网页或导出 Android APK。首版范围与验收流程见 [产品文档](docs/PRODUCT.md)。
 
 ## 本地开发
 
-使用 Node.js 24 和 npm。
+准备 Node.js 24、npm 和一个专用 PostgreSQL 数据库。首次启动时复制环境变量模板，填写数据库连接、Atoms Router API Key 和模型 ID。
 
 ```sh
 nvm use
 npm ci
+cp .env.example .env.local
+npm run db:migrate
 npm run dev
 ```
 
-打开 <http://localhost:3000>。提交前运行 `npm run check`，依次验证格式、ESLint、TypeScript、生产构建和 HTTP 冒烟测试。工程与 AI 编码约定见 [AGENTS.md](AGENTS.md)。
+打开 <http://localhost:3000>。本地发布链接使用 `<应用名>.localhost:3000`，由支持 `.localhost` 环回解析的浏览器访问。匿名项目通过当前浏览器的会话恢复。
+
+测试 APK 打包时，安装 JDK 17 和 Android SDK Platform 35，设置 `JAVA_HOME`、`ANDROID_HOME`，并将 `PROMPTSHIP_APK_DIR` 配置为一个绝对路径。单独运行 `npm run apk:worker`。本地可以用调试签名验证，生产构建需为工作进程配置四个签名变量，并保留同一签名密钥供后续版本升级。
+
+## 验证
+
+- `npm run check` 检查格式、ESLint、TypeScript、生产构建和 HTTP 冒烟测试。
+- 使用独立测试数据库运行迁移。构建后设置 `PROMPTSHIP_TEST_DATABASE_URL`，运行 `npm run test:workbench`。测试通过受控模型响应验证数据库、版本和发布流程。
+- 如需连同 APK 一起验证，启动指向测试数据库的构建进程，将 `PROMPTSHIP_TEST_APK_DIR` 设为与构建进程一致的产物目录。测试会对比 APK 内嵌的网页与所选预览版本。
+
+工程与 AI 编码约定见 [AGENTS.md](AGENTS.md)。
 
 ## 部署
 
 - Ubuntu 上运行 Node.js 24、systemd 和 Nginx。PromptShip 使用 `/opt/promptship`、`promptship.service` 和 `127.0.0.1:3217`。
 - 操作机从指定 Git 提交构建并测试。服务器在独立目录安装锁定的运行依赖，发布时切换 `current`。健康检查失败时恢复上一版本。
-- 可访问性检查使用 `/` 和 `/healthz`。后者在服务可响应时返回 `{"service":"promptship","status":"ok"}`。
+- 可访问性检查使用 `/` 和 `/healthz`。发布前还需配置工作台的数据库与模型、APK 构建进程，以及产物子域名的 HTTPS 入口。
 
 服务器准备、HTTPS 配置和回退命令见 [部署手册](deploy/README.md)。

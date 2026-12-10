@@ -20,6 +20,13 @@ install -d -m 700 /var/lib/promptship/acme
 
 将 HTTPS 模板安装为 `/etc/nginx/conf.d/promptship-https.conf` 后，执行 `nginx -t` 并平滑重载。将 `reload-nginx.sh` 安装为 `/opt/promptship/bin/reload-nginx.sh`，将证书 service 和 timer 安装到 `/etc/systemd/system/`。在 `/etc/promptship/tls.env` 中写入 `PROMPTSHIP_DOMAIN=你的站点域名`，再执行 `systemctl daemon-reload` 和 `systemctl enable --now promptship-cert.timer`。证书续期时，钩子先检查 Nginx 配置，再平滑重载。
 
+## 工作台业务配置
+
+- 在 `/etc/promptship/workbench.env` 设置专用 PostgreSQL 连接、Atoms Router 配置、HTTPS 工作台地址、独立 HTTPS 预览地址、发布域名后缀和 APK 产物目录。生产数据库应独立于同机其他项目。激活脚本读取该环境文件，先应用数据库迁移，再切换版本。
+- 工作台和 APK 构建进程使用同一数据库与产物目录。工作台只需读取产物。构建进程单独运行 `npm run apk:worker`，配置 JDK 17、Android SDK Platform 35 和固定的签名密钥。APK 签名环境变量仅提供给构建进程。
+- 独立预览地址和发布应用的地址均代理到 PromptShip 的环回端口，保留访问时的 `Host`。使用单独的 Nginx 站点配置，范围限定为 PromptShip 使用的主机名。
+- 当前发布接口校验目标域名的 HTTPS 和路由后才切换发布版本。使用现有 sslip.io 后缀时，需要为每个正式发布的子域名预置 Nginx 路由与有效证书，可按上述 HTTP-01 流程准备。现有工作台证书只覆盖工作台域名。
+
 ## 发布
 
 在项目仓库执行下列命令。SSH 账号需要有权限操作 PromptShip 的发布目录和 systemd 服务。

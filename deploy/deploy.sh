@@ -27,7 +27,7 @@ git -C "$repo" archive "$revision" | tar -x -C "$staging/source"
   npm ci --no-audit --no-fund
   npm run check
   COPYFILE_DISABLE=1 tar --no-xattrs -czf "$staging/release.tar.gz" --exclude=.next/cache \
-    .next package.json package-lock.json next.config.mjs
+    .next package.json package-lock.json next.config.mjs db android scripts/migrate.mjs scripts/apk-worker.mjs
 )
 
 remote_archive=$(ssh -o BatchMode=yes "$host" 'mktemp /tmp/promptship-XXXXXXXX.tar.gz')

@@ -1,30 +1,34 @@
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  color: light-dark(#20241f, #f2f6ef);
-  background: light-dark(#f2f5ee, #181e18);
+  color-scheme: light;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #162138;
+  background: #eef1f7;
+  font-synthesis: none;
 }
 
+* {
+  box-sizing: border-box;
+}
 body {
   margin: 0;
-  min-height: 100svh;
-  display: grid;
-  place-items: center;
 }
-
-main {
-  max-width: 36rem;
-  padding: 2rem;
+button,
+select,
+textarea {
+  font: inherit;
 }
-
-h1 {
-  margin: 0;
-  font-size: clamp(2.5rem, 9vw, 5rem);
-  line-height: 1.05;
-  letter-spacing: -0.045em;
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
 }
-
-p {
-  margin: 1rem 0 0;
-  line-height: 1.6;
+button:disabled {
+  cursor: default;
+}
+:focus-visible {
+  outline: 2px solid #2449c5;
+  outline-offset: 3px;
+}
+::selection {
+  color: #162138;
+  background: #dce6ff;
 }

@@ -73,6 +73,11 @@ if [[ $previous == "$release" ]] && healthy; then
   exit 0
 fi
 
+workbench_env=/etc/promptship/workbench.env
+if [[ -f $workbench_env && -f $release/scripts/migrate.mjs ]]; then
+  /usr/local/bin/node --env-file="$workbench_env" "$release/scripts/migrate.mjs"
+fi
+
 switch_dir=$(mktemp -d "$base/.switch-XXXXXXXX")
 switch_to "$release"
 

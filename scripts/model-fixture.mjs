@@ -1,0 +1,52 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
+
+const actual = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  if (String(input) !== "https://router.atoms.dev/api/v1/chat/completions")
+    return actual(input, init);
+  const request = JSON.parse(init.body);
+  const { request: prompt, currentVersion } = JSON.parse(
+    request.messages[1].content,
+  );
+  await delay(350);
+  if (request.model === "promptship-travel-budget-fixture") {
+    return globalThis.Response.json({
+      choices: [
+        { message: { content: JSON.stringify(travelBudgetFixture()) } },
+      ],
+    });
+  }
+  const revision = currentVersion ? 2 : 1;
+  const slug = (prompt.match(/test-[a-f0-9]{10}/) || [
+    currentVersion?.slug ?? "test-app",
+  ])[0];
+  const title = prompt.includes("计分板")
+    ? "PromptShip 计分板"
+    : "PromptShip 测试预算器";
+  const source = {
+    title,
+    slug,
+    summary: "测试版本 " + revision,
+    html:
+      "<main><h1>" +
+      title +
+      '</h1><p id="revision">版本 ' +
+      revision +
+      '</p><label for="amount">支出</label><input id="amount" type="number" value="200"><button id="save" type="button">添加</button><output id="balance">1000</output></main>',
+    css: "body{font:16px system-ui;background:#f1f5ee;margin:1rem} input{margin:.4rem} button{margin:.4rem}",
+    js: prompt.includes("故障")
+      ? "let = ;"
+      : [
+          'const balance=document.getElementById("balance");',
+          'let total=window.promptshipStorage.get("spent",0);',
+          "const render=()=>{balance.textContent=String(1000-total)};",
+          'document.getElementById("save").addEventListener("click",()=>{',
+          'total+=Number(document.getElementById("amount").value);',
+          'window.promptshipStorage.set("spent",total);render();});render();',
+        ].join(""),
+  };
+  return globalThis.Response.json({
+    choices: [{ message: { content: JSON.stringify(source) } }],
+  });
+};

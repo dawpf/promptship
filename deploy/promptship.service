@@ -9,6 +9,7 @@ WorkingDirectory=/opt/promptship/current
 ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3217
 Environment=NODE_ENV=production
 Environment=NEXT_TELEMETRY_DISABLED=1
+EnvironmentFile=-/etc/promptship/workbench.env
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes

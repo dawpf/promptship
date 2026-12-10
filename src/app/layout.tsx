@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "PromptShip",
-  description: "PromptShip 应用生成工作台的部署验证页。",
+  description: "用自然语言生成、预览和交付应用的工作台。",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
