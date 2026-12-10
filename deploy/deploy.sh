@@ -36,6 +36,6 @@ if [[ ! $remote_archive =~ ^/tmp/promptship-[a-zA-Z0-9]{8}\.tar\.gz$ ]]; then
   echo "Unexpected remote upload path." >&2
   exit 1
 fi
-scp -q -o BatchMode=yes "$staging/release.tar.gz" "$host:$remote_archive"
+ssh -o BatchMode=yes "$host" "cat > '$remote_archive'" < "$staging/release.tar.gz"
 ssh -o BatchMode=yes "$host" bash -s -- "$revision" "$remote_archive" \
   < "$staging/source/deploy/activate.sh"
