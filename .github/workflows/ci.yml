@@ -11,6 +11,20 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+        env:
+          POSTGRES_USER: promptship
+          POSTGRES_PASSWORD: promptship_ci
+          POSTGRES_DB: promptship_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U promptship -d promptship_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -18,4 +32,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run check
+      - name: Run quality checks
+        run: npm run check
+      - name: Run workbench integration tests
+        env:
+          PROMPTSHIP_TEST_DATABASE_URL: postgresql://promptship:promptship_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/promptship_ci
+        run: |
+          DATABASE_URL="$PROMPTSHIP_TEST_DATABASE_URL" npm run db:migrate
+          npm run test:workbench
