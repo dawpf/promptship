@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew PromptShip HTTPS certificate
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/promptship/tls.env
+ExecStart=/opt/promptship/bin/lego --log.format text run --accept-tos --account-id promptship --domains ${PROMPTSHIP_DOMAIN} --path /var/lib/promptship/acme --http --http.webroot /var/lib/promptship/acme-http --http-timeout 15 --deploy-hook /opt/promptship/bin/reload-nginx.sh
+TimeoutStartSec=10min

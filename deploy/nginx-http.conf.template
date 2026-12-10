@@ -1,0 +1,14 @@
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __PROMPTSHIP_DOMAIN__;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/promptship/acme-http;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 308 https://__PROMPTSHIP_DOMAIN__$request_uri;
+    }
+}
