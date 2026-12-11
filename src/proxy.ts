@@ -3,7 +3,7 @@ import {
   appsOrigin,
   publicIdPattern,
   renderDocument,
-  renderPublished,
+  renderArtifact,
 } from "./workbench/server/hosting";
 import { getPublished } from "./workbench/server/repository";
 
@@ -28,5 +28,5 @@ export async function proxy(request: NextRequest) {
   }
   const app = await getPublished(route[1]);
   if (!app) return new Response(null, { status: 404 });
-  return route[2] ? renderDocument(app.document) : renderPublished(app.title);
+  return route[2] ? renderDocument(app.document) : renderArtifact(app.title);
 }
