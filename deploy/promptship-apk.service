@@ -5,7 +5,7 @@ After=network.target promptship.service
 [Service]
 Type=simple
 DynamicUser=yes
-SupplementaryGroups=promptship-apk-artifacts
+Group=promptship-apk-artifacts
 WorkingDirectory=/opt/promptship/current
 StateDirectory=promptship-apk
 Environment=NODE_ENV=production
