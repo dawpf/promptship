@@ -25,9 +25,18 @@ install -d -m 700 /var/lib/promptship/acme
 ## 工作台业务配置
 
 - 在 `/etc/promptship/workbench.env` 设置专用 PostgreSQL 连接、`PROMPTSHIP_ORIGIN=https://kaduor.com`、`PROMPTSHIP_APPS_ORIGIN=https://apps.kaduor.com` 和 APK 产物目录。大模型接入使用 `PROMPTSHIP_MODEL_API_KEY` 和 `PROMPTSHIP_MODEL_ID`。将该文件的权限限制为部署管理员可读写。生产数据库应独立于同机其他项目。激活脚本读取该环境文件，先应用数据库迁移，再切换版本。
-- 工作台和 APK 构建进程使用同一数据库与产物目录。工作台只需读取产物。构建进程单独运行 `npm run apk:worker`，配置 JDK 17、Android SDK Platform 35 和固定的签名密钥。APK 签名环境变量仅提供给构建进程。
+- 工作台和 APK 构建进程使用同一数据库与产物目录。APK 在独立服务中串行构建，工作台在版本就绪后提供下载。
 - 产物站点保留访问时的 `Host`，向环回端口转发时添加内部 `/promptship` 前缀。代理丢弃发送到产物域名的 Cookie，应用自身也只在该域名开放预览和发布路由。
 - 发布接口验证统一产物域名的 HTTPS 和路由后切换发布版本。所有产物共用该证书与 Nginx 路由。每个项目的公开 ID 由数据库一次性分配。
+
+## 启用 Android APK
+
+1. 在 `/opt/promptship/android-tools/jdk` 准备 JDK 17，在 `/opt/promptship/android-tools/sdk` 准备 Android SDK Platform 35 及 Build Tools 34.0.0。启用入口前，按构建服务的资源上限验证一次完整构建。若服务器无法下载 Gradle 发行包，可在操作机下载，按 `android/gradle/wrapper/gradle-wrapper.properties` 的 SHA-256 校验后放入构建用户的 Wrapper 缓存。
+2. 创建系统组 `promptship-apk-artifacts`，将 `/var/lib/promptship/artifacts` 设为 root 所有、该组可读写的 setgid 目录（权限 `2770`）。将 `promptship-apk-artifacts.conf` 安装到 `/etc/systemd/system/promptship.service.d/`。工作台通过此组只读下载产物。
+3. 将生产 PKCS#12 签名保存为 `/etc/promptship/apk-signing.p12`。在 `/etc/promptship/apk-worker.env` 填写工作台使用的 `DATABASE_URL`，以及签名别名、密钥库密码和私钥密码。两个文件都由 root 持有，权限为 `0600`。保留受控备份并沿用同一签名，安卓方可覆盖升级。
+4. 安装 `promptship-apk.service`，执行 `systemctl daemon-reload` 和 `systemctl enable --now promptship-apk.service`。确认构建进程健康后，将工作台环境中的 `PROMPTSHIP_APK_DIR` 设为 `/var/lib/promptship/artifacts`，重启工作台。验证指定版本能从排队进入就绪、下载可验签，并与该版本预览核对内嵌网页。
+
+构建服务有独立的 CPU 和内存上限。更新构建进程时，先让进行中的打包任务结束，再重启 `promptship-apk.service` 读取当前版本。临时关闭线上打包入口时，移除工作台的 `PROMPTSHIP_APK_DIR` 并重启工作台。
 
 ## 发布
 

@@ -1,0 +1,40 @@
+[Unit]
+Description=PromptShip Android APK build worker
+After=network.target promptship.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=promptship-apk-artifacts
+WorkingDirectory=/opt/promptship/current
+StateDirectory=promptship-apk
+Environment=NODE_ENV=production
+Environment=HOME=/var/lib/promptship-apk
+Environment=GRADLE_USER_HOME=/var/lib/promptship-apk/gradle
+Environment=JAVA_HOME=/opt/promptship/android-tools/jdk
+Environment=ANDROID_HOME=/opt/promptship/android-tools/sdk
+Environment="GRADLE_OPTS=-Dorg.gradle.jvmargs=-Xmx320m -Dorg.gradle.workers.max=1 -Dorg.gradle.vfs.watch=false"
+Environment="JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
+Environment=PROMPTSHIP_APK_DIR=/var/lib/promptship/artifacts
+LoadCredential=apk-signing.p12:/etc/promptship/apk-signing.p12
+Environment=PROMPTSHIP_APK_SIGNING_KEYSTORE=%d/apk-signing.p12
+EnvironmentFile=/etc/promptship/apk-worker.env
+ExecStart=/usr/local/bin/node scripts/apk-worker.mjs
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=8min 15s
+OOMPolicy=continue
+CPUQuota=75%
+MemoryHigh=480M
+MemoryMax=560M
+Nice=10
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/promptship/artifacts
+
+[Install]
+WantedBy=multi-user.target
