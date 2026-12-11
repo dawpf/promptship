@@ -3,8 +3,8 @@
   --muted: #526079;
   --line: #dfe5ee;
   --paper: #fff;
-  --sidebar: #fbfcfe;
-  --canvas: #eef1f7;
+  --sidebar: #f9fafc;
+  --canvas: #f1f4f8;
   --blue: #2548c4;
   --blue-soft: #eaf0ff;
   --green: #1e664f;
@@ -16,7 +16,6 @@
   margin: 16px auto;
   border: 1px solid var(--line);
   border-radius: 15px;
-  overflow: hidden;
   line-height: 1.5;
 }
 .shell :is(h1, h2, h3, p, ol) {
@@ -41,20 +40,13 @@
 }
 .header,
 .projectBar {
-  padding: 13px 20px;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--line);
 }
-.header select {
-  max-width: 180px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px 8px;
-  background: var(--paper);
-}
 .projectBar h2 {
-  font-size: 21px;
+  font-size: 20px;
   letter-spacing: -0.025em;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 .brand h1 {
   font-size: 21px;
@@ -158,6 +150,120 @@
   background: var(--blue-soft);
   border-color: transparent;
 }
+.projectPicker {
+  position: relative;
+  min-width: 0;
+}
+.pickerTrigger,
+.pickerList button {
+  justify-content: space-between;
+  text-align: start;
+}
+.pickerTrigger {
+  max-width: min(15rem, 55vw);
+  padding-inline: 12px;
+}
+.pickerTrigger[aria-expanded="true"] {
+  border-color: var(--blue);
+}
+.pickerTrigger span,
+.pickerList span,
+.titleButton span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pickerTrigger svg,
+.pickerList svg,
+.titleButton svg {
+  flex: none;
+  color: var(--muted);
+}
+.pickerList {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 6px);
+  width: min(17rem, 70vw);
+  max-height: min(20rem, 60vh);
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow:
+    0 6px 24px #16213824,
+    0 0 0 1px var(--line);
+}
+.pickerList button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  cursor: pointer;
+}
+.pickerList button[aria-selected="true"] {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+.pickerList button:hover,
+.pickerList button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.projectHeading {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 18rem;
+}
+.titleButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  padding: 1px 0;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.titleButton:hover:enabled {
+  color: var(--blue);
+}
+.titleButton:disabled {
+  cursor: default;
+}
+.titleEditor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.titleEditor input {
+  min-width: 0;
+  flex: 1 1 10rem;
+  max-width: 23rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+.titleEditor .error {
+  flex-basis: 100%;
+}
 .layout {
   display: grid;
   grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.7fr);
@@ -170,6 +276,7 @@
   padding: 16px;
   background: var(--sidebar);
   border-right: 1px solid var(--line);
+  border-end-start-radius: 14px;
 }
 .sidebar h3 {
   font-size: 15px;
@@ -209,24 +316,37 @@
   min-width: 0;
 }
 .inputBox {
-  padding: 8px;
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 9px;
   background: var(--paper);
   display: grid;
-  gap: 4px;
+}
+.inputBox:focus-within {
+  border-color: var(--blue);
+  outline: 1px solid var(--blue);
+}
+.composerActions {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.composerActions button {
+  flex: none;
+  margin-inline-start: auto;
 }
 .inputBox textarea {
   width: 100%;
   min-height: 58px;
   resize: vertical;
   border: 0;
-  padding: 5px;
-  border-radius: 4px;
+  padding: 9px 11px;
+  border-radius: inherit;
   color: var(--ink);
+  background: transparent;
 }
-.inputBox button {
-  justify-self: end;
+.inputBox textarea:focus-visible {
+  outline: none;
 }
 .inputBox textarea::placeholder {
   color: var(--muted);
@@ -237,14 +357,15 @@
   flex-direction: column;
 }
 .toolbar {
-  padding: 7px 10px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--line);
 }
 .stage {
   background: var(--canvas);
-  padding: clamp(12px, 2vw, 22px);
+  padding: clamp(10px, 1.4vw, 16px);
   flex: 1;
   min-width: 0;
+  border-end-end-radius: 14px;
 }
 .empty {
   min-height: 430px;
@@ -260,7 +381,7 @@
 }
 .preview {
   width: 100%;
-  border-radius: 11px;
+  border-radius: 9px;
   overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--line);
@@ -287,7 +408,7 @@
 .preview iframe {
   display: block;
   width: 100%;
-  height: max(470px, 63vh);
+  height: max(420px, 65dvh);
   border: 0;
   background: #fff;
 }
@@ -353,7 +474,36 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
+@media (min-width: 741px) {
+  .shell {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - 32px);
+  }
+  .layout {
+    flex: 1;
+  }
+  .stage,
+  .preview {
+    display: flex;
+    flex-direction: column;
+  }
+  .preview,
+  .preview iframe {
+    flex: 1;
+  }
+  .preview iframe {
+    height: auto;
+    min-height: 470px;
+  }
+}
 @media (max-width: 740px) {
+  .header {
+    position: relative;
+  }
+  .projectPicker {
+    position: static;
+  }
   .shell {
     margin: 0;
     border-radius: 0;
@@ -365,6 +515,13 @@
   .sidebar {
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    border-end-start-radius: 0;
+  }
+  .stage {
+    border-end-end-radius: 0;
+  }
+  .pickerList {
+    inset-inline-end: 18px;
   }
   .dialogue {
     max-height: 230px;
@@ -377,11 +534,11 @@
   .button,
   .tab,
   .chip,
-  .header select {
+  .pickerList button {
     min-height: 44px;
   }
   .inputBox textarea,
-  .header select {
+  .titleEditor input {
     font-size: 16px;
   }
 }

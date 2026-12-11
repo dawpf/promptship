@@ -34,12 +34,22 @@ export async function POST(
     }
     const baseVersion =
       body.baseVersion === null ? null : versionNumber(body.baseVersion);
+    const generationId = body.generationId;
+    if (
+      generationId !== undefined &&
+      (typeof generationId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          generationId,
+        ))
+    )
+      throw new WorkbenchError(400, "生成请求标识无效。");
     const config = modelConfig();
     const attempt = await reserveGeneration(
       owner,
       projectId,
       prompt,
       baseVersion,
+      generationId,
     );
     try {
       const bundle = await generateApplication(prompt, attempt.source, config);

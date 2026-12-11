@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { createServer, get } from "node:http";
@@ -111,6 +111,12 @@ try {
     404,
   );
   assert.equal(
+    (await request(path, "PATCH", { title: "其他项目" }, workspaceOrigin, ""))
+      .status,
+    404,
+  );
+  assert.equal((await request(path, "PATCH", { title: "  " })).status, 400);
+  assert.equal(
     (
       await request(
         path + "/generate",
@@ -123,7 +129,12 @@ try {
   );
 
   const slug = "test-" + randomBytes(5).toString("hex");
-  const v1Input = { prompt: "生成预算器 " + slug, baseVersion: null };
+  const generationId = randomUUID();
+  const v1Input = {
+    prompt: "生成预算器 " + slug,
+    baseVersion: null,
+    generationId,
+  };
   const parallel = await Promise.all([
     request(path + "/generate", "POST", v1Input),
     request(path + "/generate", "POST", v1Input),
@@ -134,6 +145,12 @@ try {
   );
   const first = await parallel.find((response) => response.ok).json();
   assert.equal(first.versions[0].number, 1);
+  assert.equal(first.generations[0].id, generationId);
+  assert.equal(
+    (await request(path + "/generate", "POST", { ...v1Input, baseVersion: 1 }))
+      .status,
+    409,
+  );
   const preview = await fetch(first.versions[0].previewUrl);
   assert.equal(preview.status, 200);
   assert.match(
@@ -199,6 +216,12 @@ try {
   });
   assert.equal(invalid.status, 502);
   assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
+  const renamed = await request(path, "PATCH", { title: "  我的旅行预算  " });
+  assert.equal(renamed.status, 200);
+  const renamedProject = await renamed.json();
+  assert.equal(renamedProject.title, "我的旅行预算");
+  assert.equal(renamedProject.publishUrl, live);
+  assert.deepEqual(renamedProject.versions, first.versions);
   const edited = await request(path + "/generate", "POST", {
     prompt: "更新",
     baseVersion: 1,
@@ -206,6 +229,7 @@ try {
   assert.equal(edited.status, 200);
   const second = await edited.json();
   assert.equal(second.versions[0].number, 2);
+  assert.equal(second.title, "我的旅行预算");
   assert.equal(second.publishedVersion, 1);
   assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
   if (apkDirectory) {
@@ -256,6 +280,13 @@ try {
   );
   assert.equal(reopen.versions.length, 2);
   assert.equal(reopen.publishedVersion, 2);
+  assert.equal(reopen.title, "我的旅行预算");
+  const projects = await (await request("/api/projects")).json();
+  assert.ok(
+    projects.some(
+      (item) => item.id === project.id && item.title === reopen.title,
+    ),
+  );
   console.log(
     "Workbench passed: ownership, origin guard, concurrent generation, immutable versions, publishing, and recovery.",
   );

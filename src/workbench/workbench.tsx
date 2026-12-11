@@ -5,11 +5,13 @@ import {
   Download,
   ExternalLink,
   Monitor,
+  Pencil,
   Plus,
   Smartphone,
   Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ProjectPicker } from "./project-picker";
 import type { Project, ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
 
@@ -23,13 +25,21 @@ const examples = [
 ];
 const projectKey = "promptship:last-project";
 
+class UnconfirmedResponse extends Error {
+  constructor() {
+    super("服务暂时无法响应，请重试。");
+  }
+}
+
 async function api<T>(
   path: string,
   method = "GET",
   value?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch("/promptship" + path, {
     method,
+    signal,
     cache: "no-store",
     ...(value === undefined
       ? {}
@@ -37,16 +47,51 @@ async function api<T>(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(value),
         }),
+  }).catch(() => {
+    throw new UnconfirmedResponse();
   });
   if (!response.headers.get("content-type")?.includes("application/json")) {
-    throw new Error("服务暂时无法响应，请重试。");
+    throw new UnconfirmedResponse();
   }
-  const body = await response.json();
+  const body = await response.json().catch(() => {
+    throw new UnconfirmedResponse();
+  });
   if (!response.ok)
     throw new Error(
       typeof body?.error === "string" ? body.error : "操作失败，请重试。",
     );
   return body as T;
+}
+
+async function recoverGeneration(projectId: string, generationId: string) {
+  const deadline = Date.now() + 125_000;
+  do {
+    try {
+      const latest = await api<Project>(
+        "/api/projects/" + projectId,
+        "GET",
+        undefined,
+        AbortSignal.timeout(5_000),
+      );
+      const generation = latest.generations.find(
+        ({ id }) => id === generationId,
+      );
+      if (!generation)
+        throw new Error("未查到这次生成记录，请检查项目后重试。");
+      if (generation.status !== "pending") return { latest, generation };
+    } catch (error) {
+      if (!(error instanceof UnconfirmedResponse)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  } while (Date.now() < deadline);
+  throw new Error("暂时无法确认生成状态，请重新打开此项目查看。");
+}
+
+function updateProjectList(
+  list: ProjectListItem[],
+  { id, title }: ProjectListItem,
+) {
+  return [{ id, title }, ...list.filter((item) => item.id !== id)];
 }
 
 function rememberProject(id?: string) {
@@ -70,18 +115,29 @@ export function Workbench() {
   const [prompt, setPrompt] = useState("");
   const [sent, setSent] = useState("");
   const [operation, setOperation] = useState<
-    "opening" | "generating" | "publishing" | "packaging" | null
+    "opening" | "generating" | "renaming" | "publishing" | "packaging" | null
   >("opening");
   const [error, setError] = useState("");
   const [publishError, setPublishError] = useState("");
   const [publishTarget, setPublishTarget] = useState<number | null>(null);
   const [apkTarget, setApkTarget] = useState<number | null>(null);
   const [apkError, setApkError] = useState("");
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState("");
   const busy = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const apkDialog = useRef<HTMLDialogElement>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const dialogue = useRef<HTMLDivElement>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const returnTitleFocus = useRef(false);
+
+  useEffect(() => {
+    if (titleDraft === null && !operation && returnTitleFocus.current) {
+      returnTitleFocus.current = false;
+      titleButton.current?.focus();
+    }
+  }, [titleDraft, operation]);
 
   useEffect(() => {
     let current = true;
@@ -96,6 +152,7 @@ export function Workbench() {
         const recovered = await api<Project>("/api/projects/" + id);
         if (current) {
           setProject(recovered);
+          setProjects((items) => updateProjectList(items, recovered));
           setSelected(recovered.versions[0]?.number ?? null);
         }
       } catch (error) {
@@ -142,6 +199,7 @@ export function Workbench() {
         const latest = await api<Project>("/api/projects/" + activeProject);
         if (!current || busy.current) return;
         setProject(latest);
+        setProjects((items) => updateProjectList(items, latest));
         if (
           generating &&
           !latest.generations.some(
@@ -165,10 +223,7 @@ export function Workbench() {
   function showProject(item: Project, pick?: number | null) {
     setProject(item);
     setSelected(pick === undefined ? (item.versions[0]?.number ?? null) : pick);
-    setProjects((list) => [
-      { id: item.id, title: item.title },
-      ...list.filter(({ id }) => id !== item.id),
-    ]);
+    setProjects((list) => updateProjectList(list, item));
     rememberProject(item.id);
   }
 
@@ -199,14 +254,43 @@ export function Workbench() {
       showProject(item);
       setView("draft");
       setPrompt("");
+      setTitleDraft(null);
+      setRenameError("");
     });
+  }
+
+  function closeTitleEditor() {
+    returnTitleFocus.current = true;
+    setTitleDraft(null);
+    setRenameError("");
+  }
+
+  function saveTitle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!project || !titleDraft?.trim()) return;
+    void run(
+      "renaming",
+      async () => {
+        const next = await api<Project>(
+          "/api/projects/" + project.id,
+          "PATCH",
+          {
+            title: titleDraft.trim(),
+          },
+        );
+        showProject(next, selected);
+        closeTitleEditor();
+      },
+      setRenameError,
+    );
   }
 
   function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked || !prompt.trim()) return;
+    if (locked || generating || !prompt.trim()) return;
     void run("generating", async () => {
       const request = prompt.trim();
+      const generationId = crypto.randomUUID();
       setView("draft");
       setSent(request);
       let target = project;
@@ -221,11 +305,27 @@ export function Workbench() {
           {
             prompt: request,
             baseVersion: selected,
+            generationId,
           },
         );
         showProject(next);
         setPrompt("");
       } catch (error) {
+        if (target && error instanceof UnconfirmedResponse) {
+          const { latest, generation } = await recoverGeneration(
+            target.id,
+            generationId,
+          );
+          if (generation.status === "succeeded") {
+            showProject(latest, generation.version);
+            setPrompt("");
+            return;
+          }
+          showProject(latest, selected);
+          throw new Error(generation.detail ?? "生成失败，请重试。", {
+            cause: error,
+          });
+        }
         if (target) {
           try {
             showProject(
@@ -287,19 +387,12 @@ export function Workbench() {
         </div>
         <div className={styles.row}>
           {projects.length > 0 && (
-            <select
-              aria-label="切换项目"
-              value={project?.id ?? ""}
+            <ProjectPicker
+              projects={projects}
+              selected={project?.id}
               disabled={locked}
-              onChange={(event) => openProject(event.target.value)}
-            >
-              {!project && <option value="">选择项目</option>}
-              {projects.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title}
-                </option>
-              ))}
-            </select>
+              onSelect={openProject}
+            />
           )}
           <button
             type="button"
@@ -313,8 +406,61 @@ export function Workbench() {
       </header>
 
       <div className={styles.projectBar}>
-        <div>
-          <h2>{project?.title ?? "未命名项目"}</h2>
+        <div className={styles.projectHeading}>
+          {titleDraft !== null ? (
+            <form className={styles.titleEditor} onSubmit={saveTitle}>
+              <input
+                aria-label="项目名称"
+                autoFocus
+                maxLength={80}
+                value={titleDraft}
+                disabled={locked}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") closeTitleEditor();
+                }}
+              />
+              <button
+                type="submit"
+                className={styles.button}
+                disabled={locked || !titleDraft.trim()}
+              >
+                {operation === "renaming" ? "保存中" : "保存"}
+              </button>
+              <button
+                type="button"
+                className={styles.tab}
+                disabled={locked}
+                onClick={closeTitleEditor}
+              >
+                取消
+              </button>
+              {renameError && (
+                <p className={styles.error} role="alert">
+                  {renameError}
+                </p>
+              )}
+            </form>
+          ) : (
+            <h2>
+              {project ? (
+                <button
+                  ref={titleButton}
+                  type="button"
+                  className={styles.titleButton}
+                  aria-label={"修改项目名：" + project.title}
+                  title={project.title}
+                  disabled={locked}
+                  onClick={() => setTitleDraft(project.title)}
+                >
+                  <span>{project.title}</span>
+                  <Pencil size={14} aria-hidden="true" />
+                </button>
+              ) : (
+                "未命名项目"
+              )}
+            </h2>
+          )}
           <div className={styles.row} aria-live="polite">
             <span className={styles.muted}>
               {draft ? "草稿 V" + draft.number : "待生成"}
@@ -432,26 +578,28 @@ export function Workbench() {
                 value={prompt}
                 rows={3}
                 maxLength={2_000}
-                disabled={locked}
+                disabled={locked || generating}
                 placeholder={
                   draft ? "描述你想改的地方…" : "例如，做一个旅行预算器…"
                 }
                 onChange={(event) => setPrompt(event.target.value)}
               />
+            </div>
+            <div className={styles.composerActions}>
+              {error && (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
+              )}
               <button
                 type="submit"
                 className={styles.button + " " + styles.primary}
-                disabled={locked || !prompt.trim()}
+                disabled={locked || generating || !prompt.trim()}
               >
-                {operation === "generating" ? "生成中" : "发送"}{" "}
+                {operation === "generating" || generating ? "生成中" : "发送"}{" "}
                 <ArrowUp size={15} aria-hidden="true" />
               </button>
             </div>
-            {error && (
-              <p className={styles.error} role="alert">
-                {error}
-              </p>
-            )}
           </form>
         </section>
 
@@ -556,10 +704,6 @@ export function Workbench() {
               <div
                 className={styles.preview + (phone ? " " + styles.phone : "")}
               >
-                <div className={styles.previewBar}>
-                  <span>草稿预览</span>
-                  <span className={styles.pill}>V{draft.number}</span>
-                </div>
                 <iframe
                   key={draft.previewUrl}
                   src={draft.previewUrl}
@@ -572,7 +716,7 @@ export function Workbench() {
               <div className={styles.empty}>
                 <Monitor size={27} aria-hidden="true" />
                 <h3>
-                  {operation === "generating"
+                  {operation === "generating" || generating
                     ? "正在构建应用"
                     : "从一句需求开始"}
                 </h3>

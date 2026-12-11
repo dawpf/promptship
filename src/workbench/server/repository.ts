@@ -94,6 +94,19 @@ export async function createProject(owner: string): Promise<Project> {
   return readProject(owner, id);
 }
 
+export async function renameProject(
+  owner: string,
+  projectId: string,
+  title: string,
+) {
+  const result = await database().query(
+    "UPDATE projects SET title = $3, title_is_custom = true, updated_at = now() WHERE id = $1 AND owner_hash = $2",
+    [projectId, owner, title],
+  );
+  if (!result.rowCount) throw new WorkbenchError(404, "找不到这个项目。");
+  return readProject(owner, projectId);
+}
+
 export async function readProject(
   owner: string,
   projectId: string,
@@ -143,6 +156,7 @@ export async function reserveGeneration(
   projectId: string,
   prompt: string,
   baseVersion: number | null,
+  id: string = randomUUID(),
 ) {
   return transaction(async (client) => {
     await ownedProject(client, owner, projectId, true);
@@ -179,11 +193,12 @@ export async function reserveGeneration(
         "工作台已达到过去 24 小时的生成次数上限，请稍后重试。",
       );
     }
-    const id = randomUUID();
-    await client.query(
-      "INSERT INTO generations (id, project_id, prompt, base_version, status) VALUES ($1, $2, $3, $4, 'pending')",
+    const reserved = await client.query(
+      "INSERT INTO generations (id, project_id, prompt, base_version, status) VALUES ($1, $2, $3, $4, 'pending') ON CONFLICT (id) DO NOTHING",
       [id, projectId, prompt, baseVersion],
     );
+    if (!reserved.rowCount)
+      throw new WorkbenchError(409, "这次生成已提交，请查看项目状态。");
     return { id, source: base.rows[0]?.source ?? null };
   });
 }
@@ -237,7 +252,7 @@ export async function saveGeneration(
       [generationId, version, bundle.source.summary],
     );
     await client.query(
-      "UPDATE projects SET title = $2, slug = $3, updated_at = now() WHERE id = $1",
+      "UPDATE projects SET title = CASE WHEN title_is_custom THEN title ELSE $2 END, slug = $3, updated_at = now() WHERE id = $1",
       [projectId, bundle.source.title, slug],
     );
   });

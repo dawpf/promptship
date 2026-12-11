@@ -39,6 +39,8 @@ bash deploy/deploy.sh SSH_HOST main
 
 脚本归档指定提交，在操作机执行完整检查和构建，再将产物上传到服务器。激活脚本对 PromptShip 加锁，在新目录准备依赖并检查健康响应。同一健康版本可重复部署。首次部署健康后，执行 `systemctl enable promptship.service` 将服务加入开机启动。
 
+当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间应覆盖服务端模型时限和版本保存。
+
 验证时从服务器外访问站点，并确认 HTTPS 证书校验、首页和健康端点全部通过。
 
 ```sh
