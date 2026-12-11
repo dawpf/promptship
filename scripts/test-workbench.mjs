@@ -191,6 +191,7 @@ try {
   for (const [prompt, expected] of [
     ["模拟密钥无效", "模型服务拒绝了 API Key，请检查服务端配置。"],
     ["模拟额度不足", "模型服务额度不足，请检查 API 账户余额。"],
+    ["模拟模型只返回说明", "模型没有返回可读取的应用内容，请重试。"],
   ]) {
     const rejected = await request(path + "/generate", "POST", {
       prompt,

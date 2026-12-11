@@ -12,8 +12,7 @@ const upstreamErrors: Partial<Record<number, string>> = {
 };
 const instructions = [
   "你为 PromptShip 生成自包含、可交互的单页网站，包括品牌官网、活动落地页、作品集、管理后台界面、数据看板和交互工具。按用户指定的类型、内容和视觉风格制作页面，避免无关代码。",
-  "输出必须是完整有效的 JSON 对象，包含 title、slug、summary、html、css、js，六项均为字符串。直接从 { 开始，到 } 结束。正确转义字符串中的换行、引号和反斜杠。省略 Markdown、代码围栏、解释和项目文件清单。",
-  "React、Ant Design、Vue 等框架和组件库的名称用作界面风格参考。用原生 HTML、CSS 和普通 JavaScript 实现所需的布局与交互，无需 JSX、库导入、CDN 或构建工具。涉及框架风格时，在 summary 里说明采用原生实现并参考所指定的风格。",
+  "按顺序输出四个 Markdown 代码块，语言分别标记为 json、html、css、javascript。每个代码块的起止围栏各占一行。json 只含 title、slug、summary 三个字符串。其余三个代码块直接写对应的完整代码，不转义为 JSON 字符串。省略额外的解释和项目文件清单。",
   "slug 用 3 到 48 位小写英文字母、数字和连字符，以字母开头、字母或数字结尾。",
   "html 只写 body 内的普通语义 HTML。不含 script、链接跳转或内联事件。页面使用清晰的视觉层级、自包含资源和适配桌面及手机的 CSS。",
   "js 是普通脚本，通过 DOM 事件和按钮实现同页导航、视图切换、表单校验、计算、筛选、排序和本地状态更新。按需求实现其中适用的交互。",
@@ -104,15 +103,29 @@ export async function generateApplication(
   if (typeof content !== "string") {
     throw new WorkbenchError(502, "模型没有返回可用内容，请重试。");
   }
-  let parsed: unknown;
+  let source: Source;
   try {
-    const trimmed = content.trim();
-    const fenced = /^\x60\x60\x60(?:json)?\s*([\s\S]+?)\s*\x60\x60\x60$/i.exec(
-      trimmed,
+    const blocks = Array.from(
+      content.matchAll(
+        /^\x60\x60\x60([a-z]+)[\t ]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[\t ]*\r?$/gim,
+      ),
     );
-    parsed = JSON.parse(fenced?.[1] ?? trimmed) as unknown;
+    const [metadata, html, css, js] = blocks;
+    if (
+      blocks.length !== 4 ||
+      metadata[1].toLowerCase() !== "json" ||
+      html[1].toLowerCase() !== "html" ||
+      css[1].toLowerCase() !== "css" ||
+      !/^(?:javascript|js)$/i.test(js[1])
+    )
+      throw new Error("Unexpected model output sections");
+    const { title, slug, summary } = JSON.parse(metadata[2]) as Pick<
+      Source,
+      "title" | "slug" | "summary"
+    >;
+    source = { title, slug, summary, html: html[2], css: css[2], js: js[2] };
   } catch {
     throw new WorkbenchError(502, "模型没有返回可读取的应用内容，请重试。");
   }
-  return buildBundle(parsed);
+  return buildBundle(source);
 }

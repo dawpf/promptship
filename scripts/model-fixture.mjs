@@ -3,6 +3,22 @@ import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
 
 const actual = globalThis.fetch;
 const idempotencyKeys = new Set();
+
+function modelResponse({ html, css, js, ...metadata }) {
+  const sections = [
+    ["json", JSON.stringify(metadata)],
+    ["html", html],
+    ["css", css],
+    ["javascript", js],
+  ];
+  const content = sections
+    .map(([language, body]) =>
+      ["\x60\x60\x60" + language, body, "\x60\x60\x60"].join("\n"),
+    )
+    .join("\n\n");
+  return globalThis.Response.json({ choices: [{ message: { content } }] });
+}
+
 globalThis.fetch = async (input, init) => {
   if (String(input) !== "https://sharecloud.succaiss.com/v1/chat/completions")
     return actual(input, init);
@@ -32,13 +48,14 @@ globalThis.fetch = async (input, init) => {
       { status: prompt === "模拟密钥无效" ? 401 : 402 },
     );
   }
+  if (prompt === "模拟模型只返回说明") {
+    return globalThis.Response.json({
+      choices: [{ message: { content: "请先安装框架，再创建项目。" } }],
+    });
+  }
   await delay(350);
   if (request.model === "promptship-travel-budget-fixture") {
-    return globalThis.Response.json({
-      choices: [
-        { message: { content: JSON.stringify(travelBudgetFixture()) } },
-      ],
-    });
+    return modelResponse(travelBudgetFixture());
   }
   const revision = currentVersion ? 2 : 1;
   const slug = (prompt.match(/test-[a-f0-9]{10}/) || [
@@ -69,7 +86,5 @@ globalThis.fetch = async (input, init) => {
           'window.promptshipStorage.set("spent",total);render();});render();',
         ].join(""),
   };
-  return globalThis.Response.json({
-    choices: [{ message: { content: JSON.stringify(source) } }],
-  });
+  return modelResponse(source);
 };
