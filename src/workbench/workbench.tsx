@@ -11,16 +11,20 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { LoadingLabel, LoadingSpinner } from "./loading-indicator";
 import { ProjectPicker } from "./project-picker";
 import type { Project, ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
 
 const examples = [
   ["旅行预算器", "做一个旅行预算器，可以添加支出、按类别筛选并显示剩余预算。"],
-  ["待办清单", "做一个待办清单，可以添加、完成和删除任务，按完成状态筛选。"],
   [
-    "乒乓球计分板",
-    "做一个乒乓球计分板，能给两名选手分别加分、撤销和开始下一局。",
+    "品牌官网",
+    "做一个简洁精致的品牌官网，包含醒目的首屏、产品亮点、精选案例和联系区，适配手机。",
+  ],
+  [
+    "管理后台",
+    "做一个清晰的订单管理后台，包含侧栏、统计卡片和可搜索筛选的订单表格。使用演示数据，支持更新订单状态。",
   ],
 ];
 const projectKey = "promptship:last-project";
@@ -115,7 +119,14 @@ export function Workbench() {
   const [prompt, setPrompt] = useState("");
   const [sent, setSent] = useState("");
   const [operation, setOperation] = useState<
-    "opening" | "generating" | "renaming" | "publishing" | "packaging" | null
+    | "opening"
+    | "creating"
+    | "generating"
+    | "recovering"
+    | "renaming"
+    | "publishing"
+    | "packaging"
+    | null
   >("opening");
   const [error, setError] = useState("");
   const [publishError, setPublishError] = useState("");
@@ -185,6 +196,35 @@ export function Workbench() {
   const generating = project?.generations.some(
     (generation) => generation.status === "pending",
   );
+  const opening = operation === "opening";
+  const creating = operation === "creating";
+  const recovering = operation === "recovering";
+  const generationBusy =
+    operation === "generating" || recovering || !!generating;
+  const generationStatus = recovering
+    ? "正在确认生成结果"
+    : draft
+      ? "正在生成新版本"
+      : "正在生成应用";
+  const projectStatus = creating
+    ? "正在新建项目"
+    : opening
+      ? "正在加载项目"
+      : null;
+  const workspaceStatus =
+    projectStatus ?? (generationBusy ? generationStatus : null);
+  const showingContent = view === "versions" || !!online || !!draft;
+  const renaming = operation === "renaming";
+  const publishing = operation === "publishing";
+  const packaging = operation === "packaging";
+  const apkBusy = packaging || building;
+  const apkStatus = packaging
+    ? "正在提交打包请求"
+    : apkBuild?.status === "queued"
+      ? "正在排队"
+      : apkBuild?.status === "building"
+        ? "正在构建安装包"
+        : null;
   const activeProject = project?.id;
   const locked = operation !== null;
 
@@ -247,7 +287,7 @@ export function Workbench() {
   }
 
   function openProject(id?: string) {
-    void run("opening", async () => {
+    void run(id ? "opening" : "creating", async () => {
       const item = id
         ? await api<Project>("/api/projects/" + id)
         : await api<Project>("/api/projects", "POST");
@@ -312,6 +352,7 @@ export function Workbench() {
         setPrompt("");
       } catch (error) {
         if (target && error instanceof UnconfirmedResponse) {
+          setOperation("recovering");
           const { latest, generation } = await recoverGeneration(
             target.id,
             generationId,
@@ -391,6 +432,7 @@ export function Workbench() {
               projects={projects}
               selected={project?.id}
               disabled={locked}
+              loading={opening}
               onSelect={openProject}
             />
           )}
@@ -398,9 +440,12 @@ export function Workbench() {
             type="button"
             className={styles.button}
             disabled={locked}
+            aria-busy={creating || undefined}
             onClick={() => openProject()}
           >
-            <Plus size={16} aria-hidden="true" /> 新建项目
+            <LoadingLabel active={creating} pending="新建中">
+              <Plus size={16} aria-hidden="true" /> 新建项目
+            </LoadingLabel>
           </button>
         </div>
       </header>
@@ -424,8 +469,11 @@ export function Workbench() {
                 type="submit"
                 className={styles.button}
                 disabled={locked || !titleDraft.trim()}
+                aria-busy={renaming || undefined}
               >
-                {operation === "renaming" ? "保存中" : "保存"}
+                <LoadingLabel active={renaming} pending="保存中">
+                  保存
+                </LoadingLabel>
               </button>
               <button
                 type="button"
@@ -435,6 +483,9 @@ export function Workbench() {
               >
                 取消
               </button>
+              <span className={styles.srOnly} role="status">
+                {renaming ? "正在保存项目名称" : null}
+              </span>
               {renameError && (
                 <p className={styles.error} role="alert">
                   {renameError}
@@ -456,12 +507,20 @@ export function Workbench() {
                   <span>{project.title}</span>
                   <Pencil size={14} aria-hidden="true" />
                 </button>
+              ) : projectStatus ? (
+                "工作台"
               ) : (
                 "未命名项目"
               )}
             </h2>
           )}
-          <div className={styles.row} aria-live="polite">
+          <div
+            className={
+              styles.row +
+              (projectStatus && !project ? " " + styles.hiddenMeta : "")
+            }
+            aria-live="polite"
+          >
             <span className={styles.muted}>
               {draft ? "草稿 V" + draft.number : "待生成"}
             </span>
@@ -529,9 +588,14 @@ export function Workbench() {
                           : styles.muted
                       }
                     >
-                      {generation.status === "pending"
-                        ? "正在生成应用…"
-                        : generation.detail}
+                      {generation.status === "pending" ? (
+                        <span className={styles.loadingStatus}>
+                          <LoadingSpinner />
+                          正在生成应用
+                        </span>
+                      ) : (
+                        generation.detail
+                      )}
                     </p>
                   </div>
                 </div>
@@ -540,10 +604,13 @@ export function Workbench() {
             {sent && (
               <div className={styles.exchange}>
                 <p className={styles.user}>{sent}</p>
-                <p className={styles.muted}>正在生成并检查网页代码…</p>
+                <p className={styles.loadingStatus}>
+                  <LoadingSpinner />
+                  {generationStatus}
+                </p>
               </div>
             )}
-            {!project?.generations.length && !sent && (
+            {!project?.generations.length && !sent && !projectStatus && (
               <p className={styles.muted}>
                 描述你想做的应用，生成后可在右侧直接操作。
               </p>
@@ -557,7 +624,7 @@ export function Workbench() {
                     type="button"
                     className={styles.chip}
                     key={name}
-                    disabled={locked}
+                    disabled={locked || generationBusy}
                     onClick={() => {
                       setPrompt(value);
                       promptInput.current?.focus();
@@ -578,7 +645,7 @@ export function Workbench() {
                 value={prompt}
                 rows={3}
                 maxLength={2_000}
-                disabled={locked || generating}
+                disabled={locked || generationBusy}
                 placeholder={
                   draft ? "描述你想改的地方…" : "例如，做一个旅行预算器…"
                 }
@@ -594,10 +661,12 @@ export function Workbench() {
               <button
                 type="submit"
                 className={styles.button + " " + styles.primary}
-                disabled={locked || generating || !prompt.trim()}
+                disabled={locked || generationBusy || !prompt.trim()}
+                aria-busy={generationBusy || undefined}
               >
-                {operation === "generating" || generating ? "生成中" : "发送"}{" "}
-                <ArrowUp size={15} aria-hidden="true" />
+                <LoadingLabel active={generationBusy} pending="生成中">
+                  发送 <ArrowUp size={15} aria-hidden="true" />
+                </LoadingLabel>
               </button>
             </div>
           </form>
@@ -634,28 +703,42 @@ export function Workbench() {
                 </button>
               )}
             </div>
-            <div className={styles.row} role="group" aria-label="预览宽度">
-              <button
-                type="button"
-                className={styles.tab}
-                aria-label="桌面预览"
-                aria-pressed={!phone}
-                onClick={() => setPhone(false)}
-              >
-                <Monitor size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={styles.tab}
-                aria-label="手机预览"
-                aria-pressed={phone}
-                onClick={() => setPhone(true)}
-              >
-                <Smartphone size={16} aria-hidden="true" />
-              </button>
+            <div className={styles.toolbarEnd}>
+              {showingContent && workspaceStatus && (
+                <span className={styles.loadingStatus} aria-hidden="true">
+                  <LoadingSpinner />
+                  {workspaceStatus}
+                </span>
+              )}
+              <div className={styles.row} role="group" aria-label="预览宽度">
+                <button
+                  type="button"
+                  className={styles.tab}
+                  aria-label="桌面预览"
+                  aria-pressed={!phone}
+                  onClick={() => setPhone(false)}
+                >
+                  <Monitor size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={styles.tab}
+                  aria-label="手机预览"
+                  aria-pressed={phone}
+                  onClick={() => setPhone(true)}
+                >
+                  <Smartphone size={16} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
-          <div className={styles.stage}>
+          <span className={styles.srOnly} role="status">
+            {projectStatus}
+          </span>
+          <div
+            className={styles.stage}
+            aria-busy={!!workspaceStatus || undefined}
+          >
             {view === "versions" ? (
               <ol className={styles.versions}>
                 {project?.versions.map((version) => (
@@ -714,13 +797,15 @@ export function Workbench() {
               </div>
             ) : (
               <div className={styles.empty}>
-                <Monitor size={27} aria-hidden="true" />
-                <h3>
-                  {operation === "generating" || generating
-                    ? "正在构建应用"
-                    : "从一句需求开始"}
-                </h3>
-                <p className={styles.muted}>生成的应用会出现在这里。</p>
+                {workspaceStatus ? (
+                  <LoadingSpinner size={24} />
+                ) : (
+                  <Monitor size={27} aria-hidden="true" />
+                )}
+                <h3>{workspaceStatus ?? "从一句需求开始"}</h3>
+                {!workspaceStatus && (
+                  <p className={styles.muted}>生成的应用会出现在这里。</p>
+                )}
               </div>
             )}
           </div>
@@ -731,6 +816,9 @@ export function Workbench() {
         className={styles.dialog}
         ref={dialog}
         aria-labelledby="publish-title"
+        onCancel={(event) => {
+          if (publishing) event.preventDefault();
+        }}
         onClose={() => setPublishTarget(null)}
       >
         <form onSubmit={publish}>
@@ -739,6 +827,9 @@ export function Workbench() {
           <p className={styles.address}>
             {project?.publishUrl ?? "独立发布域名尚未配置。"}
           </p>
+          <span className={styles.srOnly} role="status">
+            {publishing ? "正在发布应用" : null}
+          </span>
           {publishError && (
             <p className={styles.error} role="alert">
               {publishError}
@@ -757,8 +848,11 @@ export function Workbench() {
               type="submit"
               className={styles.button + " " + styles.primary}
               disabled={locked || !project?.publishUrl}
+              aria-busy={publishing || undefined}
             >
-              {operation === "publishing" ? "正在发布…" : "确认发布"}
+              <LoadingLabel active={publishing} pending="发布中">
+                确认发布
+              </LoadingLabel>
             </button>
           </div>
         </form>
@@ -767,6 +861,9 @@ export function Workbench() {
         className={styles.dialog}
         ref={apkDialog}
         aria-labelledby="apk-title"
+        onCancel={(event) => {
+          if (packaging) event.preventDefault();
+        }}
         onClose={() => setApkTarget(null)}
       >
         <div className={styles.dialogContent}>
@@ -775,11 +872,9 @@ export function Workbench() {
           <p className={styles.address}>
             {project?.slug ?? "promptship"}-v{apkTarget}.apk
           </p>
-          {building && (
-            <p className={styles.muted} role="status">
-              {apkBuild.status === "queued" ? "正在排队…" : "正在构建安装包…"}
-            </p>
-          )}
+          <p className={apkStatus ? styles.muted : styles.srOnly} role="status">
+            {apkStatus}
+          </p>
           {(apkError || apkBuild?.detail) && (
             <p className={styles.error} role="alert">
               {apkError || apkBuild?.detail}
@@ -789,6 +884,7 @@ export function Workbench() {
             <button
               type="button"
               className={styles.button}
+              disabled={packaging}
               onClick={() => apkDialog.current?.close()}
             >
               关闭
@@ -809,10 +905,13 @@ export function Workbench() {
               <button
                 type="button"
                 className={styles.button + " " + styles.primary}
-                disabled={locked || building}
+                disabled={locked || apkBusy}
+                aria-busy={apkBusy || undefined}
                 onClick={queueApk}
               >
-                {apkBuild?.status === "failed" ? "重试打包" : "开始打包"}
+                <LoadingLabel active={apkBusy} pending="正在打包">
+                  {apkBuild?.status === "failed" ? "重试打包" : "开始打包"}
+                </LoadingLabel>
               </button>
             )}
           </div>

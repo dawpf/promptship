@@ -12,7 +12,8 @@ const upstreamErrors: Partial<Record<number, string>> = {
 };
 const instructions = [
   "你为 PromptShip 生成自包含、可交互的单页网站，包括品牌官网、活动落地页、作品集、管理后台界面、数据看板和交互工具。按用户指定的类型、内容和视觉风格制作页面，避免无关代码。",
-  "只输出一个 JSON 对象，含 title、slug、summary、html、css、js，六项都是字符串。",
+  "输出必须是完整有效的 JSON 对象，包含 title、slug、summary、html、css、js，六项均为字符串。直接从 { 开始，到 } 结束。正确转义字符串中的换行、引号和反斜杠。省略 Markdown、代码围栏、解释和项目文件清单。",
+  "React、Ant Design、Vue 等框架和组件库的名称用作界面风格参考。用原生 HTML、CSS 和普通 JavaScript 实现所需的布局与交互，无需 JSX、库导入、CDN 或构建工具。涉及框架风格时，在 summary 里说明采用原生实现并参考所指定的风格。",
   "slug 用 3 到 48 位小写英文字母、数字和连字符，以字母开头、字母或数字结尾。",
   "html 只写 body 内的普通语义 HTML。不含 script、链接跳转或内联事件。页面使用清晰的视觉层级、自包含资源和适配桌面及手机的 CSS。",
   "js 是普通脚本，通过 DOM 事件和按钮实现同页导航、视图切换、表单校验、计算、筛选、排序和本地状态更新。按需求实现其中适用的交互。",

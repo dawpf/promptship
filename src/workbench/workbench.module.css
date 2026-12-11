@@ -92,6 +92,45 @@
   color: var(--muted);
   font-size: 13px;
 }
+.loadingStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.spinner {
+  flex: none;
+  animation: spin 850ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.loadingLabel {
+  display: inline-grid;
+}
+.loadingLabel > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.loadingLabel > [aria-hidden="true"],
+.hiddenMeta {
+  visibility: hidden;
+}
+.loadingLabel > [aria-hidden="true"] .spinner {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
 .pill,
 .livePill {
   padding: 2px 7px;
@@ -131,6 +170,10 @@
 .tab:disabled,
 .chip:disabled {
   opacity: 0.52;
+}
+.button[aria-busy="true"] {
+  opacity: 1;
+  cursor: wait;
 }
 .primary {
   color: #fff;
@@ -359,6 +402,15 @@
 .toolbar {
   padding: 5px 10px;
   border-bottom: 1px solid var(--line);
+}
+.toolbarEnd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+  min-width: 0;
+  margin-inline-start: auto;
 }
 .stage {
   background: var(--canvas);

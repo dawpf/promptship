@@ -2,6 +2,7 @@
 
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { LoadingSpinner } from "./loading-indicator";
 import type { ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
 
@@ -9,11 +10,13 @@ export function ProjectPicker({
   projects,
   selected,
   disabled,
+  loading,
   onSelect,
 }: {
   projects: ProjectListItem[];
   selected?: string;
   disabled: boolean;
+  loading: boolean;
   onSelect: (id: string) => void;
 }) {
   const listId = useId();
@@ -74,7 +77,14 @@ export function ProjectPicker({
         ref={trigger}
         type="button"
         className={styles.button + " " + styles.pickerTrigger}
-        aria-label={active ? "切换项目，当前为 " + active.title : "切换项目"}
+        aria-label={
+          loading
+            ? "正在加载项目"
+            : active
+              ? "切换项目，当前为 " + active.title
+              : "切换项目"
+        }
+        aria-busy={loading || undefined}
         aria-haspopup="listbox"
         aria-expanded={visible}
         aria-controls={visible ? listId : undefined}
@@ -91,7 +101,11 @@ export function ProjectPicker({
         }}
       >
         <span>{active?.title ?? "选择项目"}</span>
-        <ChevronDown size={15} aria-hidden="true" />
+        {loading ? (
+          <LoadingSpinner />
+        ) : (
+          <ChevronDown size={15} aria-hidden="true" />
+        )}
       </button>
       {visible && (
         <div
