@@ -7,6 +7,8 @@ import { createServer, get } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+import { artifactContent, checkTaskReload } from "./test-generated.mjs";
 
 const databaseUrl = process.env.PROMPTSHIP_TEST_DATABASE_URL;
 if (!databaseUrl)
@@ -151,13 +153,25 @@ try {
       .status,
     409,
   );
-  const preview = await fetch(first.versions[0].previewUrl);
+  const previewUrl = first.versions[0].previewUrl;
+  const preview = await fetch(previewUrl);
   assert.equal(preview.status, 200);
   assert.match(
-    preview.headers.get("content-security-policy"),
+    await preview.text(),
+    /<iframe sandbox="allow-scripts allow-forms"/,
+  );
+  assert.equal((await fetch(previewUrl + "/other")).status, 404);
+  assert.equal(
+    (await fetch(workspace + new URL(previewUrl).pathname)).status,
+    404,
+  );
+  const previewDocument = await fetch(previewUrl + "/document");
+  assert.equal(previewDocument.status, 200);
+  assert.match(
+    previewDocument.headers.get("content-security-policy"),
     /^sandbox allow-scripts allow-forms;/,
   );
-  const firstDocument = await preview.text();
+  const firstDocument = await previewDocument.text();
   assert.match(firstDocument, /版本 1/);
 
   const published = await request(path + "/publish", "POST", { version: 1 });
@@ -263,7 +277,7 @@ try {
     );
     assert.equal(
       embedded,
-      await (await fetch(second.versions[0].previewUrl)).text(),
+      await (await fetch(second.versions[0].previewUrl + "/document")).text(),
     );
     console.log(
       "APK passed: idempotent job, authorized download, and exact V2 asset bytes.",
@@ -288,8 +302,84 @@ try {
       (item) => item.id === project.id && item.title === reopen.title,
     ),
   );
+
+  const taskProjectResponse = await request("/api/projects", "POST");
+  assert.equal(taskProjectResponse.status, 201);
+  const taskPath = "/api/projects/" + (await taskProjectResponse.json()).id;
+  const taskV1Response = await request(taskPath + "/generate", "POST", {
+    prompt: "回归任务清单",
+    baseVersion: null,
+  });
+  assert.equal(taskV1Response.status, 200);
+  const taskV1 = await taskV1Response.json();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8_000);
+    const separator = cookie.indexOf("=");
+    await page.context().addCookies([
+      {
+        name: cookie.slice(0, separator),
+        value: cookie.slice(separator + 1),
+        url: workspaceOrigin,
+      },
+    ]);
+    await page.goto(workspace);
+    const draft = artifactContent(
+      page.frameLocator('iframe[title="草稿预览 V1"]'),
+    );
+    await checkTaskReload(page, draft);
+    const hiddenPart = draft.locator("#hidden-part");
+    assert.equal(await hiddenPart.getAttribute("hidden"), "");
+    assert.equal(await hiddenPart.isVisible(), false);
+    const sandboxErrors = await draft.locator("body").evaluate(() => {
+      const errors = [];
+      for (const access of [
+        () => globalThis.localStorage.length,
+        () => globalThis.parent.document,
+      ]) {
+        try {
+          access();
+        } catch (error) {
+          errors.push(error.name);
+        }
+      }
+      return errors;
+    });
+    assert.deepEqual(sandboxErrors, ["SecurityError", "SecurityError"]);
+
+    const taskV2Response = await request(taskPath + "/generate", "POST", {
+      prompt: "回归任务清单第二版",
+      baseVersion: 1,
+    });
+    assert.equal(taskV2Response.status, 200);
+    const taskV2 = await taskV2Response.json();
+    const taskPublishedResponse = await request(taskPath + "/publish", "POST", {
+      version: 1,
+    });
+    assert.equal(taskPublishedResponse.status, 200);
+    const taskPublished = await taskPublishedResponse.json();
+    for (const isolated of [
+      taskV2.versions[0].previewUrl,
+      taskPublished.publishUrl,
+    ]) {
+      await page.goto(isolated);
+      const checklist = artifactContent(page).locator(
+        '#task-list[data-ready="true"]',
+      );
+      await checklist.waitFor({ state: "attached" });
+      assert.equal(await checklist.getByRole("checkbox").count(), 0);
+    }
+    await page.goto(taskV1.versions[0].previewUrl);
+    const original = artifactContent(page).getByRole("checkbox", {
+      name: "复测已完成任务",
+    });
+    assert.equal(await original.isChecked(), false);
+  } finally {
+    await browser.close();
+  }
   console.log(
-    "Workbench passed: ownership, origin guard, concurrent generation, immutable versions, publishing, and recovery.",
+    "Workbench passed: ownership, origin guard, concurrent generation, immutable versions, publishing, sandbox isolation, and draft storage recovery.",
   );
 } catch (error) {
   console.error(output.trim());

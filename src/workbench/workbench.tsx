@@ -791,7 +791,7 @@ export function Workbench() {
                   key={draft.previewUrl}
                   src={draft.previewUrl}
                   title={"草稿预览 V" + draft.number}
-                  sandbox="allow-scripts allow-forms"
+                  sandbox="allow-scripts allow-same-origin allow-forms"
                   referrerPolicy="no-referrer"
                 />
               </div>

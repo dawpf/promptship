@@ -128,6 +128,9 @@ export function buildBundle(value: unknown) {
 
   const body = sanitizeHtml(source.html, {
     allowedTags: tags,
+    nonBooleanAttributes: sanitizeHtml.defaults.nonBooleanAttributes.filter(
+      (attribute) => attribute !== "hidden",
+    ),
     allowedAttributes: {
       "*": [
         "id",

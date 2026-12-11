@@ -34,6 +34,7 @@ jobs:
       - run: npm ci
       - name: Run quality checks
         run: npm run check
+      - run: npx playwright install --with-deps chromium
       - name: Run workbench integration tests
         env:
           PROMPTSHIP_TEST_DATABASE_URL: postgresql://promptship:promptship_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/promptship_ci

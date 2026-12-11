@@ -265,12 +265,23 @@ export async function failGeneration(generationId: string, detail: string) {
   );
 }
 
+function hostedVersion(version: { document: string; source: Source }) {
+  return {
+    title: version.source.title,
+    document:
+      version.document.split("\n", 5)[4] === documentFormat
+        ? version.document
+        : buildBundle(version.source).document,
+  };
+}
+
 export async function getPreview(key: string) {
-  const result = await database().query<{ document: string }>(
-    "SELECT document FROM versions WHERE preview_key = $1",
+  const result = await database().query<{ document: string; source: Source }>(
+    "SELECT document, source FROM versions WHERE preview_key = $1",
     [key],
   );
-  return result.rows[0]?.document ?? null;
+  const version = result.rows[0];
+  return version ? hostedVersion(version) : null;
 }
 
 export async function getPublished(publicId: string) {
@@ -281,14 +292,7 @@ export async function getPublished(publicId: string) {
     [publicId],
   );
   const version = result.rows[0];
-  if (!version) return null;
-  return {
-    title: version.source.title,
-    document:
-      version.document.split("\n", 5)[4] === documentFormat
-        ? version.document
-        : buildBundle(version.source).document,
-  };
+  return version ? hostedVersion(version) : null;
 }
 
 export async function publishVersion(
