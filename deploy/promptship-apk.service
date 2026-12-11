@@ -13,6 +13,7 @@ Environment=HOME=/var/lib/promptship-apk
 Environment=GRADLE_USER_HOME=/var/lib/promptship-apk/gradle
 Environment=JAVA_HOME=/opt/promptship/android-tools/jdk
 Environment=ANDROID_HOME=/opt/promptship/android-tools/sdk
+Environment=ANDROID_USER_HOME=/var/lib/promptship-apk/.android
 Environment="GRADLE_OPTS=-Dorg.gradle.jvmargs=-Xmx320m -Dorg.gradle.workers.max=1 -Dorg.gradle.vfs.watch=false"
 Environment="JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
 Environment=PROMPTSHIP_APK_DIR=/var/lib/promptship/artifacts
