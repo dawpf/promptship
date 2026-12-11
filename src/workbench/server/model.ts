@@ -1,25 +1,50 @@
+import { randomBytes } from "node:crypto";
 import { buildBundle, type Source } from "./bundle";
 import { WorkbenchError } from "./http";
 
-const endpoint = "https://router.atoms.dev/api/v1/chat/completions";
+const endpoint = "https://sharecloud.succaiss.com/v1/chat/completions";
+const upstreamErrors: Partial<Record<number, string>> = {
+  401: "模型服务拒绝了 API Key，请检查服务端配置。",
+  402: "模型服务额度不足，请检查 API 账户余额。",
+  403: "模型服务拒绝访问，请检查 API Key 的模型权限。",
+  404: "模型服务未找到所选模型，请检查模型 ID。",
+  429: "模型服务请求受限，请稍后重试。",
+};
 const instructions = [
-  "你为 PromptShip 生成真实可交互的单页工具，拒绝与用户目的无关的代码。",
+  "你为 PromptShip 生成自包含、可交互的单页网站，包括品牌官网、活动落地页、作品集、管理后台界面、数据看板和交互工具。按用户指定的类型、内容和视觉风格制作页面，避免无关代码。",
   "只输出一个 JSON 对象，含 title、slug、summary、html、css、js，六项都是字符串。",
   "slug 用 3 到 48 位小写英文字母、数字和连字符，以字母开头、字母或数字结尾。",
-  "html 只写 body 内的普通语义 HTML。不含 script、链接跳转或内联事件。",
-  "css 自包含并响应式。js 是普通脚本，通过 DOM 事件实现业务逻辑。",
+  "html 只写 body 内的普通语义 HTML。不含 script、链接跳转或内联事件。页面使用清晰的视觉层级、自包含资源和适配桌面及手机的 CSS。",
+  "js 是普通脚本，通过 DOM 事件和按钮实现同页导航、视图切换、表单校验、计算、筛选、排序和本地状态更新。按需求实现其中适用的交互。",
   "使用 window.promptshipStorage.get(key, fallback) 和 window.promptshipStorage.set(key, value) 保存 JSON 值。",
+  "真实登录鉴权、调用业务 API 或读写服务端数据库、表单送达、邮件、支付、跨端同步和多人共享需要后端。涉及这些需求时，保留可在本地工作的界面和交互，在页面上把示例数据和模拟操作标为演示，把依赖后端的动作标为待接入。不得声称模拟操作已经在真实系统完成。",
   "禁止联网、外部依赖、eval、动态权限或原生接口。使用 textContent 显示用户输入。",
   "已有版本时输出修改后的完整应用，保留原有交互和本地数据格式。",
 ].join("\n");
 
+function createIdempotencyKey() {
+  // 模型接口要求 UUIDv7，其前 48 位为毫秒时间戳。
+  const bytes = randomBytes(16);
+  bytes.writeUIntBE(Date.now(), 0, 6);
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
 export function modelConfig() {
-  const apiKey = process.env.ATOMS_ROUTER_API_KEY;
-  const model = process.env.ATOMS_ROUTER_MODEL;
+  const apiKey = process.env.PROMPTSHIP_MODEL_API_KEY?.trim();
+  const model = process.env.PROMPTSHIP_MODEL_ID?.trim();
   if (!apiKey || !model) {
     throw new WorkbenchError(
       503,
-      "Atoms Router 尚未配置，请先配置服务端密钥和模型。",
+      "大模型接入尚未配置，请先配置服务端密钥和模型。",
     );
   }
   return { apiKey, model };
@@ -37,6 +62,7 @@ export async function generateApplication(
       headers: {
         Authorization: "Bearer " + config.apiKey,
         "Content-Type": "application/json",
+        "Idempotency-Key": createIdempotencyKey(),
       },
       body: JSON.stringify({
         model: config.model,
@@ -49,6 +75,7 @@ export async function generateApplication(
           },
         ],
       }),
+      redirect: "error",
       signal: AbortSignal.timeout(52_000),
       cache: "no-store",
     });
@@ -59,9 +86,8 @@ export async function generateApplication(
     await response.body?.cancel();
     throw new WorkbenchError(
       502,
-      response.status === 429
-        ? "模型调用频率过高，请稍后重试。"
-        : "Atoms Router 调用失败，请检查额度和模型配置。",
+      upstreamErrors[response.status] ??
+        "模型服务暂时无法完成调用，请稍后重试。",
     );
   }
 

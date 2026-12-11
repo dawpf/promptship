@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-准备 Node.js 24、npm 和一个专用 PostgreSQL 数据库。首次启动时复制环境变量模板，填写数据库连接、Atoms Router API Key 和模型 ID。
+准备 Node.js 24、npm 和一个专用 PostgreSQL 数据库。首次启动时复制环境变量模板，填写数据库连接和大模型接入配置。
 
 ```sh
 nvm use
@@ -15,6 +15,8 @@ npm run dev
 ```
 
 打开 <http://localhost:3000/promptship>。匿名项目通过当前浏览器的会话恢复。独立发布需要配置 `PROMPTSHIP_APPS_ORIGIN` 和对应的反向代理，集成测试会启动一个本地代理验证发布流程。
+
+大模型接入在工作台服务端完成。将 API Key 和可调用的模型 ID 分别填入本地 `.env.local` 的 `PROMPTSHIP_MODEL_API_KEY` 和 `PROMPTSHIP_MODEL_ID`。Key 仅供服务端使用。可在工作台输入一个小工具或单页网站需求，验证生成、预览和版本保存。
 
 测试 APK 打包时，安装 JDK 17 和 Android SDK Platform 35，设置 `JAVA_HOME`、`ANDROID_HOME`，并将 `PROMPTSHIP_APK_DIR` 配置为一个绝对路径。单独运行 `npm run apk:worker`。本地可以用调试签名验证，生产构建需为工作进程配置四个签名变量，并保留同一签名密钥供后续版本升级。
 

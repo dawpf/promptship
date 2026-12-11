@@ -2,13 +2,36 @@ import { setTimeout as delay } from "node:timers/promises";
 import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
 
 const actual = globalThis.fetch;
+const idempotencyKeys = new Set();
 globalThis.fetch = async (input, init) => {
-  if (String(input) !== "https://router.atoms.dev/api/v1/chat/completions")
+  if (String(input) !== "https://sharecloud.succaiss.com/v1/chat/completions")
     return actual(input, init);
+  const headers = new globalThis.Headers(init.headers);
+  const idempotencyKey = headers.get("Idempotency-Key");
+  if (
+    init.method !== "POST" ||
+    headers.get("Authorization") !== "Bearer fixture" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      idempotencyKey ?? "",
+    ) ||
+    idempotencyKeys.has(idempotencyKey)
+  ) {
+    throw new Error("Unexpected model request");
+  }
+  idempotencyKeys.add(idempotencyKey);
   const request = JSON.parse(init.body);
+  if (request.model !== process.env.PROMPTSHIP_MODEL_ID) {
+    throw new Error("Unexpected model ID");
+  }
   const { request: prompt, currentVersion } = JSON.parse(
     request.messages[1].content,
   );
+  if (prompt === "模拟密钥无效" || prompt === "模拟额度不足") {
+    return globalThis.Response.json(
+      { error: { message: "upstream-only-detail" } },
+      { status: prompt === "模拟密钥无效" ? 401 : 402 },
+    );
+  }
   await delay(350);
   if (request.model === "promptship-travel-budget-fixture") {
     return globalThis.Response.json({

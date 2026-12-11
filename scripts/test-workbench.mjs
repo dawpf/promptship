@@ -52,8 +52,8 @@ const server = spawn(
     env: {
       ...process.env,
       DATABASE_URL: databaseUrl,
-      ATOMS_ROUTER_API_KEY: "fixture",
-      ATOMS_ROUTER_MODEL: "fixture",
+      PROMPTSHIP_MODEL_API_KEY: "fixture",
+      PROMPTSHIP_MODEL_ID: "fixture",
       PROMPTSHIP_ORIGIN: workspaceOrigin,
       PROMPTSHIP_APPS_ORIGIN: apps,
       PROMPTSHIP_APK_DIR: apkDirectory,
@@ -170,6 +170,28 @@ try {
   assert.equal((await fetch(apps + "/api/projects")).status, 404);
   assert.equal((await fetch(apps + "/p/invalid")).status, 404);
   assert.equal((await fetch(workspace + new URL(live).pathname)).status, 404);
+
+  for (const [prompt, expected] of [
+    ["模拟密钥无效", "模型服务拒绝了 API Key，请检查服务端配置。"],
+    ["模拟额度不足", "模型服务额度不足，请检查 API 账户余额。"],
+  ]) {
+    const rejected = await request(path + "/generate", "POST", {
+      prompt,
+      baseVersion: 1,
+    });
+    assert.equal(rejected.status, 502);
+    assert.deepEqual(await rejected.json(), { error: expected });
+    const unchanged = await (await request(path)).json();
+    assert.equal(unchanged.versions.length, 1);
+    assert.equal(unchanged.publishedVersion, 1);
+    assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
+    assert.ok(
+      unchanged.generations.some(
+        (generation) =>
+          generation.prompt === prompt && generation.status === "failed",
+      ),
+    );
+  }
 
   const invalid = await request(path + "/generate", "POST", {
     prompt: "故障",

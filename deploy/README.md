@@ -24,7 +24,7 @@ install -d -m 700 /var/lib/promptship/acme
 
 ## 工作台业务配置
 
-- 在 `/etc/promptship/workbench.env` 设置专用 PostgreSQL 连接、Atoms Router 配置、`PROMPTSHIP_ORIGIN=https://kaduor.com`、`PROMPTSHIP_APPS_ORIGIN=https://apps.kaduor.com` 和 APK 产物目录。生产数据库应独立于同机其他项目。激活脚本读取该环境文件，先应用数据库迁移，再切换版本。
+- 在 `/etc/promptship/workbench.env` 设置专用 PostgreSQL 连接、`PROMPTSHIP_ORIGIN=https://kaduor.com`、`PROMPTSHIP_APPS_ORIGIN=https://apps.kaduor.com` 和 APK 产物目录。大模型接入使用 `PROMPTSHIP_MODEL_API_KEY` 和 `PROMPTSHIP_MODEL_ID`。将该文件的权限限制为部署管理员可读写。生产数据库应独立于同机其他项目。激活脚本读取该环境文件，先应用数据库迁移，再切换版本。
 - 工作台和 APK 构建进程使用同一数据库与产物目录。工作台只需读取产物。构建进程单独运行 `npm run apk:worker`，配置 JDK 17、Android SDK Platform 35 和固定的签名密钥。APK 签名环境变量仅提供给构建进程。
 - 产物站点保留访问时的 `Host`，向环回端口转发时添加内部 `/promptship` 前缀。代理丢弃发送到产物域名的 Cookie，应用自身也只在该域名开放预览和发布路由。
 - 发布接口验证统一产物域名的 HTTPS 和路由后切换发布版本。所有产物共用该证书与 Nginx 路由。每个项目的公开 ID 由数据库一次性分配。
