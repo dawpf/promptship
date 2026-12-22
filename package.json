@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build && npm run build:worker",
+    "build": "next build",
     "start": "next start",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
@@ -20,14 +20,9 @@
     "test:workbench": "node scripts/test-workbench.mjs",
     "test:records": "node scripts/test-records.mjs",
     "test:generated": "node scripts/test-generated.mjs",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run build && npm run smoke",
-    "build:worker": "esbuild src/workbench/server/generation-worker.ts --bundle --packages=external --platform=node --format=cjs --outfile=.next/generation-worker.cjs",
-    "generation:worker": "node --env-file-if-exists=.env.local .next/generation-worker.cjs",
-    "generation:stats": "node --env-file-if-exists=.env.local scripts/generation-stats.mjs"
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run build && npm run smoke"
   },
   "dependencies": {
-    "@types/react": "19.3.4",
-    "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
     "fflate": "0.8.4",
     "lucide-react": "1.89.0",
@@ -35,19 +30,21 @@
     "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sanitize-html": "2.18.2",
-    "typescript": "5.9.3"
+    "sanitize-html": "2.18.2"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@next/eslint-plugin-next": "16.5.1",
     "@types/node": "^24.0.0",
     "@types/pg": "8.23.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
     "@types/sanitize-html": "2.16.2",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "playwright": "1.66.0",
     "prettier": "3.10.2",
+    "typescript": "5.9.3",
     "typescript-eslint": "8.75.0"
   }
 }

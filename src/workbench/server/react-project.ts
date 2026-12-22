@@ -12,7 +12,6 @@ import {
   type Source,
 } from "./bundle";
 import { WorkbenchError } from "./http";
-import { checkProject } from "./project-check";
 import manifest from "./react-template/package.json";
 import lockfile from "./react-template/package-lock.json";
 
@@ -24,26 +23,6 @@ const maxTotal = 228000;
 const maxPath = 160;
 const entry = "src/main.tsx";
 const declaration = "src/promptship.d.ts";
-export const fileInstructions = `仅提交 src/ 下的应用代码，必须有默认导出组件 src/App.tsx。路径大小写准确，目录和文件主名只用英文字母、数字、下划线和连字符，扩展名限 tsx、ts、jsx、js、css、svg。路径最多 ${maxPath} 字符，不区分大小写禁止重复。禁止输出平台提供的 ${entry}、${declaration}、HTML、依赖清单、锁文件和构建配置。最多 ${maxFiles} 个非空文件，不含空字符，UTF-8 单文件不超过 ${maxBytes} 字节，合计不超过 ${maxTotal} 字节。输出前检查相对导入都能解析，不能遗漏代码块。`;
-
-export class OutputError extends WorkbenchError {
-  constructor(
-    message: string,
-    readonly diagnostic: {
-      file?: number;
-      path?: string;
-      bytes?: number;
-      total?: number;
-      line?: number;
-      code?: string;
-      risks?: string[];
-    } = {},
-    readonly stage = "output_files",
-    readonly feedback?: string,
-  ) {
-    super(502, message);
-  }
-}
 const modelFile =
   /^src\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:tsx?|jsx?|css|svg)$/i;
 const reactImports = new Set([
@@ -91,9 +70,6 @@ const tsconfig = {
     strict: true,
     noEmit: true,
     allowJs: true,
-    checkJs: true,
-    skipLibCheck: true,
-    types: ["react", "react-dom"],
   },
   include: ["src"],
 };
@@ -220,7 +196,6 @@ function virtualProject(files: Record<string, string>): Plugin {
 export async function buildReactProject(
   metadata: Record<string, unknown>,
   generated: [string, string][],
-  signal: AbortSignal,
 ) {
   const title = textField(metadata, "title", 80);
   const slug = textField(metadata, "slug", 48).toLowerCase();
@@ -229,10 +204,10 @@ export async function buildReactProject(
   const paths = new Set<string>();
   let size = 0;
   if (!slugPattern.test(slug))
-    throw new OutputError("项目 slug 格式无效，请使用小写英文短名。");
-  if (/\n/.test(title)) throw new OutputError("项目标题必须为单行。");
+    throw new WorkbenchError(502, "项目 slug 格式无效，请使用小写英文短名。");
+  if (/\n/.test(title)) throw new WorkbenchError(502, "项目标题必须为单行。");
   if (generated.length > maxFiles)
-    throw new OutputError(`项目超过 ${maxFiles} 个文件，请精简。`);
+    throw new WorkbenchError(502, `项目超过 ${maxFiles} 个文件，请精简。`);
   for (const [index, [path, value]] of generated.entries()) {
     const bytes = Buffer.byteLength(value);
     size += bytes;
@@ -246,22 +221,19 @@ export async function buildReactProject(
     else if (value.includes("\0")) problem = "文件包含空字符";
     else if (bytes > maxBytes) problem = `单文件超过 ${maxBytes} 字节`;
     else if (size > maxTotal) problem = `项目总大小超过 ${maxTotal} 字节`;
-    if (problem) {
-      const masked =
-        key === entry || key === declaration || key === "src/app.tsx"
-          ? key
-          : "sha256:" +
-            createHash("sha256").update(path).digest("hex").slice(0, 12);
-      throw new OutputError(
+    if (problem)
+      throw new WorkbenchError(
+        502,
         `第 ${index + 1} 个项目文件校验失败，${problem}。`,
-        { file: index + 1, path: masked, bytes, total: size },
       );
-    }
     paths.add(key);
     files[path] = value.replace(/\r\n?/g, "\n").trim() + "\n";
   }
   if (!files["src/App.tsx"]) {
-    throw new OutputError("模型没有返回 React 入口组件 src/App.tsx，请重试。");
+    throw new WorkbenchError(
+      502,
+      "模型没有返回 React 入口组件 src/App.tsx，请重试。",
+    );
   }
   Object.assign(files, {
     [entry]: entrySource,
@@ -277,43 +249,9 @@ export async function buildReactProject(
     "vite.config.ts":
       'import { defineConfig } from "vite";\n\nexport default defineConfig({ base: "./" });\n',
     "README.md":
-      "## 本地开发\n\n使用 Node.js 24。执行 `npm ci` 安装依赖，再运行 `npm run dev`。执行 `npm run typecheck` 检查类型，`npm run build` 会先检查类型再生成 dist/，使用 `npm run preview` 预览。\n",
+      "## 本地开发\n\n使用 Node.js 24。执行 `npm ci` 安装依赖，再运行 `npm run dev`。执行 `npm run build` 生成 dist/，使用 `npm run preview` 预览。\n",
   });
 
-  let checked;
-  try {
-    checked = await checkProject(files, tsconfig.compilerOptions, signal);
-  } catch {
-    signal.throwIfAborted();
-    throw new WorkbenchError(503, "项目检查服务暂时不可用，请稍后重试。");
-  }
-  if (checked.issues.length) {
-    const first = checked.issues[0];
-    throw new OutputError(
-      "React 项目类型检查失败，请检查类型声明与数据读取。",
-      {
-        code: first.code,
-        risks: checked.risks,
-        line: first.line,
-        file:
-          generated.findIndex(([path]) => path === first.path) + 1 || undefined,
-      },
-      "typecheck",
-      JSON.stringify({
-        stage: "typecheck",
-        issues: checked.issues,
-        source: excerpt(first.path, first.line),
-      }),
-    );
-  }
-  function excerpt(path: string | undefined, line: number | undefined) {
-    if (!path || !Object.hasOwn(files, path) || !allowedFile(path)) return;
-    return files[path]
-      .split("\n")
-      .slice(Math.max(0, (line ?? 1) - 6), (line ?? 1) + 4)
-      .join("\n")
-      .slice(0, 1800);
-  }
   let assets: ReactAssets;
   try {
     const { outputFiles } = await build({
@@ -341,15 +279,14 @@ export async function buildReactProject(
       /<\/style/i.test(css) ||
       Buffer.byteLength(js + css) > 1_000_000
     ) {
-      throw new OutputError(
+      throw new WorkbenchError(
+        502,
         "构建产物为空、过大或样式无效，请精简项目。",
-        {},
-        "build",
       );
     }
     assets = { js, css };
   } catch (error) {
-    if (error instanceof OutputError) throw error;
+    if (error instanceof WorkbenchError) throw error;
     if (
       !(error instanceof Error) ||
       !("errors" in error) ||
@@ -358,26 +295,11 @@ export async function buildReactProject(
     )
       throw error;
     const issue = error.errors[0];
-    const path = issue.location?.file?.replace(/^project:/, "");
-    const file = generated.findIndex(([name]) => name === path) + 1;
     const reason =
       issue.text === "Only project files and React may be imported"
         ? "引用了不存在的文件或不支持的依赖"
         : "请检查组件语法、导出和导入";
-    throw new OutputError(
-      `React 项目构建失败，${reason}。`,
-      {
-        file: file || undefined,
-        line: issue.location?.line,
-      },
-      "build",
-      JSON.stringify({
-        stage: "build",
-        file,
-        line: issue.location?.line,
-        source: excerpt(path, issue.location?.line),
-      }),
-    );
+    throw new WorkbenchError(502, `React 项目构建失败，${reason}。`);
   }
   const source: ReactSource = { title, slug, summary, files };
   const document = appDocument(
@@ -395,7 +317,6 @@ export async function buildReactProject(
   );
   return {
     source,
-    risks: checked.risks,
     document,
     assets,
     digest: createHash("sha256").update(document).digest("hex"),

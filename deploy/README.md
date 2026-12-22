@@ -50,15 +50,11 @@ bash deploy/deploy.sh SSH_HOST main
 
 当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，生成请求入队即返回 HTTP 202。
 
-### 后台生成
+### 同步生成与旧版切换
 
-首次部署前将 `deploy/promptship-generation.service` 安装到 `/etc/systemd/system/`，执行 `systemctl daemon-reload` 和 `systemctl enable promptship-generation.service`。激活脚本先应用迁移 007，再启动生成服务并等待数据库与模型配置检查通过，最后重启工作台。服务读取工作台环境文件，无需 APK 签名权限。只启动一个服务实例，最多并行处理两个任务。任务租约 12 秒，每 2 秒续租。发版时等待当前调用结束，异常退出由 systemd 拉起，过期租约自动接续。
+工作台进程直接请求模型并构建 React 产物。部署时使用原有模型配置，保留数据库迁移 006 和 007，不回退数据库。同步请求的 `phase` 为空，已有触发器将调用计入 24 小时额度。历史异步任务和诊断记录随项目保留。
 
-在 `/opt/promptship/current` 执行 `/usr/local/bin/node --env-file=/etc/promptship/workbench.env scripts/generation-stats.mjs` 核对最近 24 小时首轮和最终成功率、恢复数、耗时、调用数和模型返回的用量。追加任务 UUID 查看各次调用。统计排除已删除项目，重复提交按同项目同基线同需求失败后 10 分钟内再提交估算。上游用量可能缺失或包含幂等重放，实际费用以账单为准。用 `journalctl -u promptship-generation.service` 核对启动和脱敏的校验错误。
-
-发布包包含 `scripts/check-project.mjs`，TypeScript、React 类型声明由根锁文件作为运行依赖安装，与下载模板保持一致。生成服务串行启动限时、限堆的检查子进程，不向其传递凭据。该进程只从标准输入读取当前项目，解析固定类型声明，不安装应用依赖、不运行应用。校验统计按任务、失败阶段去重，`validation_infra` 表示检查环境异常。风险可用 `journalctl -u promptship-generation.service --since '24 hours ago' -g 'PromptShip logic risk'` 查询。不要在日志中输出纠错上下文或源码。
-
-回退同步版本前先确认无待处理任务。用当前激活脚本回退，保留迁移 007。脚本停止与旧版不匹配的生成服务，旧版提交依旧由触发器计数。旧版未完成任务沿用两分钟时限，后台不会重复执行。
+从异步版切换前核对 `generations` 中没有 pending 任务以及 `apk_builds` 中没有排队或打包中的任务。切换时激活脚本会停止旧的 `promptship-generation.service`。确认工作台健康且生成服务已停止后，禁用该服务的开机自启，保留旧单元供回退使用。如果回退到异步版，使用激活脚本恢复旧提交，再重新启用生成服务并核对状态。
 
 迁移 `006_project_cleanup.sql` 新增 `model_calls` 和 `apk_cleanup`。迁移会从过去 24 小时的生成记录初始化匿名调用时间，同步版利用触发器记录新增生成，异步版在实际尝试时统一计数。发布时按上文重启 APK 服务，使它从新版本处理清理任务和过期计数。检查 `SELECT count(*), min(retry_at) FROM apk_cleanup` 和服务日志。清理失败时保留任务，一分钟后重试。回退前确认清理队列已清空，保留新增表和触发器。回退应用版本无法撤销已提交的永久删除。
 

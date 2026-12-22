@@ -8,11 +8,15 @@ import {
   versionNumber,
   WorkbenchError,
 } from "../../../../../workbench/server/http";
-import { modelConfig } from "../../../../../workbench/server/model";
 import {
+  generateApplication,
+  modelConfig,
+} from "../../../../../workbench/server/model";
+import {
+  failGeneration,
   readProject,
   reserveGeneration,
-  stopGeneration,
+  saveGeneration,
 } from "../../../../../workbench/server/repository";
 
 export async function POST(
@@ -39,34 +43,25 @@ export async function POST(
         ))
     )
       throw new WorkbenchError(400, "生成请求标识无效。");
-    modelConfig();
-    await reserveGeneration(
+    const config = modelConfig();
+    const attempt = await reserveGeneration(
       owner,
       projectId,
       prompt,
       baseVersion,
       generationId,
     );
-    return Response.json(await readProject(owner, projectId), { status: 202 });
-  } catch (error) {
-    return failure(error);
-  }
-}
-
-export async function DELETE(
-  request: Request,
-  context: { params: Promise<{ id: string }> },
-) {
-  try {
-    requireSameOrigin(request);
-    const owner = await requireSession();
-    const projectId = uuid((await context.params).id);
-    const body = objectValue(await readJson(request));
-    await stopGeneration(
-      owner,
-      projectId,
-      uuid(typeof body.generationId === "string" ? body.generationId : ""),
-    );
+    try {
+      const bundle = await generateApplication(prompt, attempt.source, config);
+      await saveGeneration(owner, projectId, attempt.id, bundle);
+    } catch (error) {
+      const detail =
+        error instanceof WorkbenchError
+          ? error.message
+          : "保存生成结果失败，可以重试。";
+      await failGeneration(attempt.id, detail);
+      throw error;
+    }
     return Response.json(await readProject(owner, projectId));
   } catch (error) {
     return failure(error);

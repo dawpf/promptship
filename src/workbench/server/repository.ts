@@ -18,7 +18,7 @@ import {
 
 let pool: Pool | undefined;
 
-export function database() {
+function database() {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) throw new WorkbenchError(503, "项目数据库尚未配置。");
   return (pool ??= new Pool({
@@ -28,7 +28,7 @@ export function database() {
   }));
 }
 
-export async function transaction<T>(run: (client: PoolClient) => Promise<T>) {
+async function transaction<T>(run: (client: PoolClient) => Promise<T>) {
   const client = await database().connect();
   try {
     await client.query("BEGIN");
@@ -186,8 +186,7 @@ export async function readProject(
       [projectId],
     );
     const generations = await db.query<Generation>(
-      `SELECT id, prompt, version, base_version AS "baseVersion",phase, attempts,
-              created_at AS "startedAt", CASE WHEN phase='waiting' THEN run_after END AS "retryAt",
+      `SELECT id, prompt, version,
               CASE WHEN status = 'pending' AND generation_deadline(generations)<=now()
                    THEN 'failed' ELSE status END AS status,
               CASE WHEN status = 'pending' AND generation_deadline(generations)<=now()
@@ -210,12 +209,10 @@ export async function readProject(
   });
 }
 
-export async function checkQuota(client: PoolClient, includeQueued = false) {
+async function checkQuota(client: PoolClient) {
   await client.query("SELECT pg_advisory_xact_lock(18422701)");
   const quota = await client.query<{ used: number }>(
-    `SELECT ((SELECT count(*) FROM model_calls WHERE called_at >= now() - interval '24 hours') +
-        CASE WHEN $1 THEN (SELECT count(*) FROM generations WHERE status='pending' AND phase='queued' AND generation_deadline(generations)>now()) ELSE 0 END)::integer AS used`,
-    [includeQueued],
+    "SELECT count(*)::integer AS used FROM model_calls WHERE called_at >= now() - interval '24 hours'",
   );
   if (quota.rows[0].used >= 60) {
     throw new WorkbenchError(
@@ -223,44 +220,6 @@ export async function checkQuota(client: PoolClient, includeQueued = false) {
       "工作台已达到过去 24 小时的生成次数上限，请稍后重试。",
     );
   }
-}
-
-export async function stopGeneration(
-  owner: string,
-  projectId: string,
-  id: string,
-) {
-  await transaction(async (client) => {
-    await ownedProject(client, owner, projectId, true);
-    const result = await client.query(
-      `UPDATE generations SET status='cancelled',detail='已停止生成。',finished_at=now(),lease=NULL,
-       checkpoint=NULL,correction=NULL,request_key=NULL
-       WHERE id=$1 AND project_id=$2 AND status='pending' AND generation_deadline(generations)>now()`,
-      [id, projectId],
-    );
-    if (!result.rowCount)
-      throw new WorkbenchError(409, "任务已经结束，请查看最新结果。");
-    await client.query(
-      "UPDATE generation_attempts SET outcome='cancelled',duration_ms=coalesce(duration_ms,round(extract(epoch from now()-started_at)*1000)) WHERE generation_id=$1 AND outcome IN ('running','received')",
-      [id],
-    );
-  });
-}
-
-export async function expireGenerations(
-  client: PoolClient,
-  projectId?: string,
-) {
-  await client.query(
-    `WITH expired AS (
-    UPDATE generations SET status='failed',failure_code='deadline',detail='生成已超时，请重新生成。',
-      lease=NULL,checkpoint=NULL,correction=NULL,request_key=NULL,finished_at=now()
-      WHERE status='pending' AND generation_deadline(generations)<=now()
-        AND ($1::uuid IS NULL OR project_id=$1) RETURNING id)
-    UPDATE generation_attempts SET outcome='deadline',duration_ms=coalesce(duration_ms,round(extract(epoch from now()-started_at)*1000)) WHERE generation_id IN (SELECT id FROM expired)
-      AND outcome IN ('running','received')`,
-    [projectId ?? null],
-  );
 }
 
 export async function reserveGeneration(
@@ -272,7 +231,11 @@ export async function reserveGeneration(
 ) {
   return transaction(async (client) => {
     await ownedProject(client, owner, projectId, true);
-    await expireGenerations(client, projectId);
+    await client.query(
+      `UPDATE generations SET status = 'failed', detail = '上一次生成中断，可以重试。'
+       WHERE project_id = $1 AND status = 'pending' AND generation_deadline(generations)<=now()`,
+      [projectId],
+    );
     const busy = await client.query(
       "SELECT 1 FROM generations WHERE project_id = $1 AND status = 'pending'",
       [projectId],
@@ -280,8 +243,8 @@ export async function reserveGeneration(
     if (busy.rowCount)
       throw new WorkbenchError(409, "项目正在生成，请等待后再试。");
 
-    const base = await client.query(
-      `SELECT 1 FROM versions WHERE project_id = $1 AND ($2::integer IS NULL OR number = $2)
+    const base = await client.query<{ source: Source }>(
+      `SELECT source FROM versions WHERE project_id = $1 AND ($2::integer IS NULL OR number = $2)
        ORDER BY number DESC LIMIT 1`,
       [projectId, baseVersion],
     );
@@ -291,14 +254,14 @@ export async function reserveGeneration(
     if (baseVersion === null && base.rowCount) {
       throw new WorkbenchError(400, "请先选择一个已有版本。");
     }
-    await checkQuota(client, true);
+    await checkQuota(client);
     const reserved = await client.query(
-      "INSERT INTO generations (id, project_id, prompt, base_version, status,phase,run_after) VALUES ($1, $2, $3, $4, 'pending','queued',now()) ON CONFLICT (id) DO NOTHING",
+      "INSERT INTO generations (id, project_id, prompt, base_version, status) VALUES ($1, $2, $3, $4, 'pending') ON CONFLICT (id) DO NOTHING",
       [id, projectId, prompt, baseVersion],
     );
     if (!reserved.rowCount)
       throw new WorkbenchError(409, "这次生成已提交，请查看项目状态。");
-    return id;
+    return { id, source: base.rows[0]?.source ?? null };
   });
 }
 
@@ -306,14 +269,13 @@ export async function saveGeneration(
   owner: string,
   projectId: string,
   generationId: string,
-  lease: string,
   bundle: Awaited<ReturnType<typeof buildReactProject>>,
 ) {
   await transaction(async (client) => {
     const project = await ownedProject(client, owner, projectId, true);
     const generation = await client.query(
-      "SELECT 1 FROM generations WHERE id = $1 AND project_id = $2 AND status = 'pending' AND lease=$3 AND generation_deadline(generations)>clock_timestamp() FOR UPDATE",
-      [generationId, projectId, lease],
+      "SELECT 1 FROM generations WHERE id = $1 AND project_id = $2 AND status = 'pending' AND generation_deadline(generations)>clock_timestamp() FOR UPDATE",
+      [generationId, projectId],
     );
     if (!generation.rowCount)
       throw new WorkbenchError(409, "生成请求已失效，请重试。");
@@ -349,18 +311,23 @@ export async function saveGeneration(
       ],
     );
     const done = await client.query(
-      `WITH saved AS (UPDATE generations SET status='succeeded',version=$2,detail=$3,lease=NULL,
-       finished_at=clock_timestamp(), checkpoint=NULL,correction=NULL,request_key=NULL
-       WHERE id=$1 AND generation_deadline(generations)>clock_timestamp() RETURNING attempts)
-       UPDATE generation_attempts SET outcome='success' WHERE generation_id=$1 AND attempt=(SELECT attempts FROM saved)`,
+      "UPDATE generations SET status = 'succeeded', version = $2, detail = $3 WHERE id = $1 AND generation_deadline(generations)>clock_timestamp()",
       [generationId, version, bundle.source.summary],
     );
-    if (!done.rowCount) throw new WorkbenchError(409, "生成任务已超时。");
+    if (!done.rowCount)
+      throw new WorkbenchError(409, "生成请求已超时，请重试。");
     await client.query(
       "UPDATE projects SET title = CASE WHEN title_is_custom THEN title ELSE $2 END, slug = $3, updated_at = now() WHERE id = $1",
       [projectId, bundle.source.title, slug],
     );
   });
+}
+
+export async function failGeneration(generationId: string, detail: string) {
+  await database().query(
+    "UPDATE generations SET status = 'failed', detail = $2 WHERE id = $1 AND status = 'pending'",
+    [generationId, detail],
+  );
 }
 
 type HostedVersion = {
