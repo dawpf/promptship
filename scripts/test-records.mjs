@@ -24,6 +24,12 @@ export async function checkRecords(page, name, url) {
     if (number) await fill(field, number);
     await click("#add");
   };
+  async function check(checkbox) {
+    const label = checkbox.locator("xpath=ancestor::label[1]");
+    if (await label.isVisible()) await label.click();
+    else await checkbox.check();
+    assert.equal(await checkbox.isChecked(), true);
+  }
   const edit = async (text, value, confirm = true) => {
     await row(text).locator(".edit").click();
     await fill("#draft", value);
@@ -38,20 +44,21 @@ export async function checkRecords(page, name, url) {
     for (const pattern of patterns)
       assert.equal(await row(pattern).count(), 1, String(pattern));
   };
-  async function reload(include = "", exclude = "") {
-    await page.waitForFunction(
-      ([expected, removed]) => {
-        const data = globalThis.localStorage.getItem(
-          "promptship:" + globalThis.location.pathname,
-        );
-        return (
-          data &&
-          data.includes(expected) &&
-          (!removed || !data.includes(removed))
-        );
-      },
-      [include, exclude],
+  // A category may also be the last selected form value. Wait for a write,
+  // then assert restored records in the UI, independently of the JSON schema.
+  const stored = () =>
+    page.evaluate(() =>
+      globalThis.localStorage.getItem(
+        "promptship:" + globalThis.location.pathname,
+      ),
     );
+  async function reload(before) {
+    await page.waitForFunction((previous) => {
+      const value = globalThis.localStorage.getItem(
+        "promptship:" + globalThis.location.pathname,
+      );
+      return value !== null && value !== previous;
+    }, before);
     await page.reload();
     await el("#total").waitFor();
   }
@@ -70,11 +77,12 @@ export async function checkRecords(page, name, url) {
       await select("交通");
       await exactly("交通");
       await total(650);
+      const before = await stored();
       await click(".remove");
       await select("全部");
       await exactly("餐饮");
       await total(900);
-      await reload("餐饮", "交通");
+      await reload(before);
       await exactly("餐饮");
       await total(900);
       await click(".remove");
@@ -85,15 +93,16 @@ export async function checkRecords(page, name, url) {
     case "task": {
       await add("读书");
       await add("散步");
-      await row("散步").locator(".done").check();
+      await check(row("散步").locator(".done"));
       await select("已完成");
       await exactly("散步");
       await edit("散步", "骑行", false);
       await exactly("散步");
+      const before = await stored();
       await edit("散步", "跑步");
       await select("全部");
       await exactly("读书", "跑步");
-      await reload("跑步");
+      await reload(before);
       await exactly("读书", "跑步");
       assert.equal(await row("跑步").locator(".done").isChecked(), true);
       await select("已完成");
@@ -116,10 +125,11 @@ export async function checkRecords(page, name, url) {
       assert.match(await row("文具").innerText(), /15/);
       assert.match(await row("布包").innerText(), /40/);
       await total(55);
+      const before = await stored();
       await row("文具").locator(".remove").click();
       await exactly("布包");
       await total(40);
-      await reload("布包", "文具");
+      await reload(before);
       await exactly("布包");
       await total(40);
       break;
@@ -128,7 +138,8 @@ export async function checkRecords(page, name, url) {
       await exactly("A01", "A02", "A03");
       await click("#next");
       await exactly("A04", "A05", "A06");
-      for (const id of ["A04", "A06"]) await row(id).locator(".pick").check();
+      for (const id of ["A04", "A06"]) await check(row(id).locator(".pick"));
+      const before = await stored();
       await click("#batch");
       await total(2);
       for (const id of ["A04", "A06"])
@@ -137,7 +148,7 @@ export async function checkRecords(page, name, url) {
       await click("#prev");
       for (const id of ["A01", "A02", "A03"])
         assert.match(await row(id).innerText(), /待处理/);
-      await reload("A06");
+      await reload(before);
       await total(2);
       await click("#next");
       assert.match(await row("A06").innerText(), /已完成/);
@@ -152,10 +163,11 @@ export async function checkRecords(page, name, url) {
       await total(30);
       await row("糖").locator(".plus").click();
       await total(50);
+      const before = await stored();
       await row("茶").locator(".remove").click();
       await exactly("糖");
       await total(40);
-      await reload();
+      await reload(before);
       await exactly("糖");
       await total(40);
       break;
@@ -168,10 +180,11 @@ export async function checkRecords(page, name, url) {
       await edit("13800000002", "13800000003");
       await fill("#search", "");
       await exactly("13800000001", "13800000003");
+      const before = await stored();
       await row("13800000003").locator(".remove").click();
       await exactly("13800000001");
       await total(1);
-      await reload("13800000001", "13800000003");
+      await reload(before);
       await exactly("13800000001");
       await total(1);
       break;
@@ -180,9 +193,10 @@ export async function checkRecords(page, name, url) {
       await add("整理");
       await add("校对");
       await row("校对").locator(".move").click();
+      const before = await stored();
       await edit("校对", "审核");
       await total(1);
-      await reload("审核");
+      await reload(before);
       assert.match(await el("#done, .column-done").innerText(), /审核/);
       assert.match(await el("#todo, .column-todo").innerText(), /整理/);
       await row("审核").locator(".remove").click();
