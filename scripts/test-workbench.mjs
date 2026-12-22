@@ -762,7 +762,8 @@ try {
         testProject.id,
       );
       await page.reload();
-      await page.getByText(/第 1\/3 次 · 已用 \d+ 秒/).waitFor();
+      await page.getByText(/^已用 \d+ 秒$/).waitFor();
+      assert.equal(await page.getByText(/第\s*\d+\s*\/\s*\d+\s*次/).count(), 0);
       await page.getByRole("button", { name: "停止生成" }).click();
       await page.getByRole("button", { name: /重新生成/ }).waitFor();
       assert.equal((await attempts(abandoned))[0].outcome, "cancelled");

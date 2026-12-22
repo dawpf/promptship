@@ -90,8 +90,7 @@ function Progress({ job }: { job: Generation }) {
             : "正在生成应用"}
       </span>
       <span>
-        {job.attempts > 0 && `第 ${job.attempts}/3 次 · `}已用 {elapsed} 秒
-        {wait > 0 && ` · ${wait} 秒后重试`}
+        已用 {elapsed} 秒{wait > 0 && ` · ${wait} 秒后重试`}
       </span>
       <span>可切换项目或关闭页面，稍后回来查看。</span>
     </span>
