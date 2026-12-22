@@ -23,11 +23,11 @@ mkdir "$staging/source"
 git -C "$repo" archive "$revision" | tar -x -C "$staging/source"
 (
   cd "$staging/source"
-  export NEXT_TELEMETRY_DISABLED=1
+  export NEXT_TELEMETRY_DISABLED=1 PROMPTSHIP_RELEASE="$revision"
   npm ci --no-audit --no-fund
   npm run check
   COPYFILE_DISABLE=1 tar --no-xattrs -czf "$staging/release.tar.gz" --exclude=.next/cache \
-    .next package.json package-lock.json next.config.mjs db android scripts/migrate.mjs scripts/apk-worker.mjs
+    .next package.json package-lock.json next.config.mjs db android sandbox deploy/builder.sh deploy/promptship-builder.service scripts/migrate.mjs scripts/apk-worker.mjs
 )
 
 remote_archive=$(ssh -o BatchMode=yes "$host" 'mktemp /tmp/promptship-XXXXXXXX.tar.gz')

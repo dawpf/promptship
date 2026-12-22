@@ -19,6 +19,7 @@ import {
 } from "react";
 import { LoadingLabel, LoadingSpinner } from "./loading-indicator";
 import { api, MissingProject, UnconfirmedResponse } from "./api";
+import { BuildDetails } from "./build-details";
 import { ProjectPicker } from "./project-picker";
 import type { Project, ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
@@ -401,6 +402,31 @@ export function Workbench() {
     });
   }
 
+  function retryBuild(generationId: string, buildId: string) {
+    if (!project || locked || generating) return;
+    const path = "/api/projects/" + project.id;
+    void run("generating", async () => {
+      try {
+        const updated = await api<Project>(path + "/retry-build", "POST", {
+          generationId,
+          buildId,
+        });
+        showProject(updated);
+        setView("draft");
+        if (
+          updated.generations.find((g) => g.id === generationId)?.prompt ===
+          prompt.trim()
+        )
+          setPrompt("");
+      } catch (error) {
+        const current = await api<Project>(path);
+        const result = current.generations.find((g) => g.id === generationId);
+        showProject(current, result?.version ?? selected);
+        if (result?.status !== "succeeded") throw error;
+      }
+    });
+  }
+
   function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!project || !publishTarget) return;
@@ -643,6 +669,25 @@ export function Workbench() {
                         generation.detail
                       )}
                     </p>
+                    {generation.status === "failed" &&
+                      generation.sandbox.length > 0 && (
+                        <BuildDetails generation={generation} />
+                      )}
+                    {generation.retryable && (
+                      <button
+                        className={styles.button}
+                        type="button"
+                        disabled={locked || generating}
+                        onClick={() =>
+                          retryBuild(
+                            generation.id,
+                            generation.sandbox.at(-1)!.id,
+                          )
+                        }
+                      >
+                        重试构建
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -807,6 +852,11 @@ export function Workbench() {
                     >
                       预览 V{version.number}
                     </button>
+                    <BuildDetails
+                      generation={project.generations.find(
+                        (g) => g.version === version.number,
+                      )}
+                    />
                   </li>
                 ))}
               </ol>

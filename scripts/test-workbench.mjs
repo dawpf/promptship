@@ -3,8 +3,9 @@ import { Buffer } from "node:buffer";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readdir, writeFile } from "node:fs/promises";
-import { createServer, get } from "node:http";
+import { tmpdir } from "node:os";
+import { mkdtemp, rmdir, readdir, writeFile } from "node:fs/promises";
+import { createServer, get, request as forward } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -42,6 +43,53 @@ await once(gateway, "listening");
 const apps = "http://127.0.0.1:" + gateway.address().port;
 const fixture = new URL("./model-fixture.mjs", import.meta.url).href;
 const apkDirectory = process.env.PROMPTSHIP_TEST_APK_DIR ?? "";
+// Test-only transport faults. No test flags or fault injection API in production.
+const directory = await mkdtemp(join(tmpdir(), "ps-ci-"));
+const socket = join(directory, "builder.sock");
+let fault;
+const relay = createServer((req, res) => {
+  if (fault) {
+    req.resume();
+    const report = {
+      name: "ps-build-" + req.url.slice(1),
+      image: "a".repeat(64),
+      elapsed: 15000,
+      cleanupMs: 10,
+      cleaned: true,
+      exitCode: fault === "timeout" ? 255 : 0,
+    };
+    const error = fault === "timeout" ? "timeout" : undefined;
+    fault = undefined;
+    return res.end(
+      JSON.stringify({
+        report,
+        error,
+        digest: "invalid",
+        js: "wrong",
+        css: "",
+      }),
+    );
+  }
+  const upstream = forward(
+    {
+      socketPath:
+        process.env.PROMPTSHIP_BUILD_SOCKET ||
+        "/run/promptship-builder/build.sock",
+      agent: false,
+      method: "POST",
+      path: req.url,
+      headers: { "content-length": req.headers["content-length"] },
+    },
+    (r) => r.pipe(res),
+  );
+  upstream.on("error", (e) => {
+    console.error(e.message);
+    res.destroy();
+  });
+  req.pipe(upstream);
+});
+relay.listen(socket);
+await once(relay, "listening");
 const server = spawn(
   process.execPath,
   [
@@ -59,6 +107,7 @@ const server = spawn(
     env: {
       ...process.env,
       DATABASE_URL: databaseUrl,
+      PROMPTSHIP_BUILD_SOCKET: socket,
       PROMPTSHIP_MODEL_API_KEY: "fixture",
       PROMPTSHIP_MODEL_ID: "fixture",
       PROMPTSHIP_ORIGIN: workspaceOrigin,
@@ -309,18 +358,69 @@ try {
     await (await fetch(live + "/document")).text(),
     firstLiveDocument,
   );
+  const bad = (await (await request(path)).json()).generations.at(-1);
+  assert.equal(bad.retryable, false);
+  assert.equal(bad.sandbox[0].report.exitCode, 2);
   const renamed = await request(path, "PATCH", { title: "  我的旅行预算  " });
   assert.equal(renamed.status, 200);
   const renamedProject = await renamed.json();
   assert.equal(renamedProject.title, "我的旅行预算");
   assert.equal(renamedProject.publishUrl, live);
   assert.deepEqual(renamedProject.versions, first.versions);
-  const edited = await request(path + "/generate", "POST", {
+  // Simulate two infrastructure failures on the transport only. Successful
+  // requests, including the final recovery, must use the real build socket.
+  const modelCount = () => output.split("Fixture model called").length - 1;
+  const modelBefore = modelCount();
+  fault = "timeout";
+  const timedOut = await request(path + "/generate", "POST", {
     prompt: "更新",
     baseVersion: 1,
   });
+  assert.equal(timedOut.status, 503);
+  assert.match((await timedOut.json()).error, /超时/);
+  const failedBuild = (await (await request(path)).json()).generations.at(-1);
+  assert(failedBuild.retryable);
+  const retryPath = path + "/retry-build";
+  const retryBody = {
+    generationId: failedBuild.id,
+    buildId: failedBuild.sandbox[0].id,
+  };
+  assert.equal(
+    (await request(retryPath, "POST", retryBody, workspaceOrigin, otherCookie))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await request(retryPath, "POST", retryBody, "https://other.example"))
+      .status,
+    403,
+  );
+  fault = "corrupt";
+  const corrupt = await request(retryPath, "POST", retryBody);
+  assert.equal(corrupt.status, 503);
+  const stable = await (await request(path)).json();
+  assert.equal(stable.publishedVersion, 1);
+  assert.deepEqual(stable.versions, first.versions);
+  assert.equal(
+    await (await fetch(live + "/assets/1/application.js")).text(),
+    firstJs,
+  );
+  assert.equal((await request(retryPath, "POST", retryBody)).status, 409);
+  const id = stable.generations.at(-1).sandbox.at(-1).id;
+  const retries = await Promise.all(
+    [1, 2].map(() => request(retryPath, "POST", { ...retryBody, buildId: id })),
+  );
+  assert.deepEqual(retries.map((r) => r.status).sort(), [200, 409]);
+  const edited = retries.find((r) => r.ok);
+  assert.equal(modelCount(), modelBefore + 1);
+
   assert.equal(edited.status, 200);
   const second = await edited.json();
+  const attempts = second.generations.at(-1).sandbox;
+  assert.equal(attempts.length, 3);
+  assert.equal(new Set(attempts.map((b) => b.digest)).size, 1);
+  assert.equal(attempts.at(-1).report.exitCode, 0);
+  assert(attempts.at(-1).report.cleaned);
   assert.equal(second.versions[0].number, 2);
   assert.equal(second.title, "我的旅行预算");
   assert.equal(second.publishedVersion, 1);
@@ -441,6 +541,13 @@ try {
     const draft = artifactContent(
       page.frameLocator('iframe[title="草稿预览 V1"]'),
     );
+    await page.getByRole("button", { name: "版本记录", exact: true }).click();
+    await page.getByText("构建详情", { exact: true }).click();
+    await page
+      .getByText(taskV1.generations[0].sandbox[0].id, { exact: true })
+      .waitFor();
+    await page.getByText(/工作区已清理/).waitFor();
+    await page.getByRole("button", { name: "预览 V1", exact: true }).click();
     const downloadEvent = page.waitForEvent("download");
     await page.getByRole("link", { name: "下载源码 V1" }).click();
     assert.match((await downloadEvent).suggestedFilename(), /-v1\.zip/);
@@ -883,6 +990,15 @@ try {
       }
       for (const url of [path, archivePath(1), archivePath(2)])
         assert.equal((await request(url)).status, 404);
+      assert.equal(
+        (
+          await audit.query(
+            "SELECT 1 FROM sandbox_builds WHERE generation_id=$1",
+            [generationId],
+          )
+        ).rowCount,
+        0,
+      );
       for (const [table, key] of [
         ["projects", "id"],
         ["versions", "project_id"],
@@ -1041,6 +1157,8 @@ try {
   console.error(output.trim());
   throw error;
 } finally {
+  await new Promise((resolve) => relay.close(resolve));
+  await rmdir(directory);
   gateway.close();
   if (server.pid && server.exitCode === null && server.signalCode === null) {
     const exited = once(server, "exit");

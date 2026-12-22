@@ -20,17 +20,39 @@ export async function checkTaskReload(page, content, waitForSave) {
     await input.fill(task);
     await input.press("Enter");
   }
+  // In standalone tests the parent page handles saves asynchronously. Wait
+  // for a real storage transition, without assuming any model-specific schema.
+  if (!waitForSave) {
+    const key = "promptship:" + new URL(page.url()).pathname;
+    await page.waitForFunction((key) => {
+      const state = globalThis.localStorage.getItem(key);
+      return (
+        state?.includes("复测已完成任务") && state.includes("复测未完成任务")
+      );
+    }, key);
+    const read = () =>
+      page.evaluate((k) => globalThis.localStorage.getItem(k), key);
+    let previous = await read();
+    waitForSave = async () => {
+      await page.waitForFunction(
+        ({ key, previous }) =>
+          globalThis.localStorage.getItem(key) !== previous,
+        { key, previous },
+      );
+      previous = await read();
+    };
+  }
   await done.check();
   assert.equal(await done.isChecked(), true);
   assert.equal(await pending.isChecked(), false);
 
-  await waitForSave?.(true);
+  await waitForSave(true);
   await page.reload();
   assert.equal(await done.isChecked(), true);
   assert.equal(await pending.isChecked(), false);
 
   await done.uncheck();
-  await waitForSave?.(false);
+  await waitForSave(false);
   await page.reload();
   assert.equal(await done.isChecked(), false);
 }

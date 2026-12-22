@@ -48,11 +48,11 @@ bash deploy/deploy.sh SSH_HOST main
 
 脚本归档指定提交，在操作机执行完整检查和构建，再将产物上传到服务器。激活脚本对 PromptShip 加锁，在新目录准备依赖并检查健康响应。同一健康版本可重复部署。首次部署健康后，执行 `systemctl enable promptship.service` 将服务加入开机启动。
 
-当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，生成请求入队即返回 HTTP 202。
+当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，生成请求同步等待模型与沙箱。
 
 ### 同步生成与旧版切换
 
-工作台进程直接请求模型并构建 React 产物。部署时使用原有模型配置，保留数据库迁移 006 和 007，不回退数据库。同步请求的 `phase` 为空，已有触发器将调用计入 24 小时额度。历史异步任务和诊断记录随项目保留。
+工作台进程直接请求模型，通过独立 Rootless 构建服务获取 React 产物。部署时使用原有模型配置，保留数据库迁移 006 和 007，不回退数据库。同步请求的 `phase` 为空，已有触发器将调用计入 24 小时额度。历史异步任务和诊断记录随项目保留。
 
 从异步版切换前核对 `generations` 中没有 pending 任务以及 `apk_builds` 中没有排队或打包中的任务。切换时激活脚本会停止旧的 `promptship-generation.service`。确认工作台健康且生成服务已停止后，禁用该服务的开机自启，保留旧单元供回退使用。如果回退到异步版，使用激活脚本恢复旧提交，再重新启用生成服务并核对状态。
 
@@ -70,6 +70,28 @@ curl -fsS -i https://apps.kaduor.com/.well-known/promptship-ready
 
 平滑重载 Nginx 后再次请求共享服务器上其他项目的原健康地址，并与部署前的结果比较。
 
+## 服务端构建沙箱
+
+首次部署在支持用户命名空间、systemd 用户会话和 cgroup v2 的 Linux 主机准备独立账户。以下步骤适用于已验证的 Ubuntu 24.04。先核对同机服务、剩余内存、磁盘、子 UID/GID 分配以及调度中的构建。不要调整共享主机的全局内核参数或使用特权 Docker 套接字。检查包管理器安装计划，避免顺带升级或重启其他服务。
+
+```sh
+apt-get install --no-install-recommends --no-upgrade podman uidmap netavark
+useradd -m -d /var/lib/promptship-builder -s /usr/sbin/nologin promptship-builder
+groupadd --system promptship-build-client
+grep '^promptship-builder:' /etc/subuid /etc/subgid
+loginctl enable-linger promptship-builder
+systemctl start "user@$(id -u promptship-builder).service"
+```
+
+核对两个子 ID 段独立、各有 65536 个 ID。无需开启 root Podman 服务。首次先在独立账户运行[隔离探针](../docs/SANDBOX.md)，确认 CPU、内存、进程数限制生效并实测工作负载，资源不足时停止接入。生产环境只使用 `deploy/deploy.sh` 从指定提交发布。迁移 009 追加构建表、重试时间和兼容旧记录的超时函数。激活脚本在切换网页前执行 `builder.sh`，由部署端准备锁定依赖的最小根文件系统，构建账户导入镜像，固定完整 ID，更新专属服务和工作台附加组，运行真实 React 导入探针。只在探针退出 0 且清理成功后切换。验证版本、真实生成及日志后检查 APK 服务也指向本次提交。旧镜像和旧发布目录作为回退点保留。
+
+```sh
+systemctl is-active promptship promptship-builder promptship-apk
+readlink -f /opt/promptship/{current,builder/active}
+curl -fsS 'https://kaduor.com/promptship/healthz?version=1'
+journalctl -u promptship-builder --since '10 minutes ago' --no-pager
+```
+
 ## 回退
 
 选择 `/opt/promptship/releases/` 中已部署的提交 SHA。从本机将该 SHA 交给激活脚本，沿用相同的健康检查。
@@ -79,3 +101,5 @@ ssh SSH_HOST bash -s -- PREVIOUS_COMMIT < deploy/activate.sh
 ```
 
 部署失败的自动回退与手动回退均处理工作台和生成服务。若需要撤回 Nginx 接入，只移除 PromptShip 的子路径配置和专属产物站点，检查语法后平滑重载。
+
+回退到支持沙箱的提交时同时恢复对应构建镜像。回退至接入沙箱前的提交会恢复旧的构建权限，需先暂停新生成并明确评估风险。确认无构建后停用独立服务，保留迁移 009，按旧版本重启 APK 服务。不要删除已有版本或共享容器存储，不运行全局清理命令。

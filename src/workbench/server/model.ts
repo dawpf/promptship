@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Source } from "./bundle";
 import { objectValue, WorkbenchError } from "./http";
-import { buildReactProject, modelBase } from "./react-project";
+import { prepareReactProject, modelBase } from "./react-project";
 
 const endpoint = "https://sharecloud.succaiss.com/v1/chat/completions";
 const upstreamErrors: Partial<Record<number, string>> = {
@@ -171,5 +171,5 @@ export async function generateApplication(
   } catch {
     throw new WorkbenchError(502, "模型没有返回可读取的应用内容，请重试。");
   }
-  return buildReactProject(metadata, files);
+  return prepareReactProject(metadata, files);
 }
