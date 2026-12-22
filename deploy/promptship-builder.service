@@ -1,0 +1,25 @@
+[Unit]
+Description=PromptShip rootless build broker
+After=user@BUILDER_UID.service
+Requires=user@BUILDER_UID.service
+
+[Service]
+User=promptship-builder
+Group=promptship-build-client
+WorkingDirectory=/opt/promptship/builder/active
+RuntimeDirectory=promptship-builder
+RuntimeDirectoryMode=0750
+Environment=HOME=/var/lib/promptship-builder
+Environment=XDG_RUNTIME_DIR=/run/user/BUILDER_UID
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/BUILDER_UID/bus
+EnvironmentFile=/opt/promptship/builder/active/image.env
+ExecStart=/usr/local/bin/node sandbox/server.mjs ${IMAGE} /run/promptship-builder/build.sock
+Restart=on-failure
+RestartSec=2
+UMask=0077
+MemoryMax=160M
+TasksMax=96
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -81,7 +81,11 @@ restart_worker() {
   fi
 }
 
-if [[ $previous == "$release" ]] && healthy && worker_ready; then
+builder_ready() {
+  [[ ! -f $release/deploy/builder.sh ]] ||
+    { [[ $(readlink /opt/promptship/builder/active) == "$release" ]] && systemctl is-active --quiet promptship-builder; }
+}
+if [[ $previous == "$release" ]] && healthy && worker_ready && builder_ready; then
   echo "PromptShip $revision is already healthy."
   exit 0
 fi
@@ -92,6 +96,17 @@ if [[ -f $workbench_env && -f $release/scripts/migrate.mjs ]]; then
 fi
 
 switch_dir=$(mktemp -d "$base/.switch-XXXXXXXX")
+restore_builder() {
+  if [[ -n $previous && -f $previous/deploy/builder.sh ]]; then
+    bash "$previous/deploy/builder.sh" "$previous"
+  elif [[ -f $release/deploy/builder.sh ]]; then
+    systemctl disable --now promptship-builder || true
+  fi
+}
+if [[ -f $release/deploy/builder.sh ]] && ! bash "$release/deploy/builder.sh" "$release"; then
+  restore_builder
+  exit 1
+fi
 switch_to "$release"
 
 if restart_worker && systemctl restart "$service" && wait_for_health && worker_ready; then
@@ -103,6 +118,7 @@ echo "PromptShip $revision failed to start or become healthy." >&2
 journalctl -u "$service" -n 20 --no-pager >&2 || true
 if [[ -n $previous && $previous != "$release" ]]; then
   switch_to "$previous"
+  restore_builder
   restart_worker
   systemctl restart "$service"
   wait_for_health

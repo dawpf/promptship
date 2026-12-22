@@ -2,19 +2,27 @@ import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type {
   ApkBuild,
+  BuildDetails,
   Generation,
   Project,
   ProjectListItem,
   Version,
 } from "../types";
-import { buildBundle, documentFormat, type Source } from "./bundle";
+import {
+  buildBundle,
+  documentFormat,
+  type Source,
+  type ReactSource,
+} from "./bundle";
 import { WorkbenchError } from "./http";
 import { checkPublication, previewUrl, publicationUrl } from "./hosting";
 import {
-  buildReactProject,
+  finishReactProject,
   isReactSource,
   type ReactAssets,
 } from "./react-project";
+
+import { buildInput, compile, BuildFailure } from "./sandbox";
 
 let pool: Pool | undefined;
 
@@ -187,11 +195,18 @@ export async function readProject(
     );
     const generations = await db.query<Generation>(
       `SELECT id, prompt, version,
-              CASE WHEN status = 'pending' AND generation_deadline(generations)<=now()
+              CASE WHEN status = 'pending' AND generation_deadline(g)<=now()
                    THEN 'failed' ELSE status END AS status,
-              CASE WHEN status = 'pending' AND generation_deadline(generations)<=now()
-                   THEN '生成已超时，请重新生成。' ELSE detail END AS detail
-         FROM generations WHERE project_id = $1 ORDER BY created_at, id`,
+              CASE WHEN status = 'pending' AND generation_deadline(g)<=now()
+                   THEN '生成已超时，请重新生成。' ELSE detail END AS detail,
+              coalesce((SELECT json_agg(b.details || jsonb_build_object('id',b.id,'startedAt',b.started_at,'finishedAt',b.finished_at) ORDER BY b.attempt)
+                FROM sandbox_builds b WHERE b.generation_id=g.id),'[]') AS sandbox,
+              (status='failed' OR (status='pending' AND generation_deadline(g)<=now()))
+                AND created_at>now()-interval '24 hours'
+                AND EXISTS (SELECT 1 FROM sandbox_builds b WHERE b.generation_id=g.id AND b.snapshot IS NOT NULL AND b.attempt<3)
+                AND NOT EXISTS (SELECT 1 FROM generations later WHERE later.project_id=g.project_id AND later.created_at>g.created_at)
+                AS retryable
+         FROM generations g WHERE project_id = $1 ORDER BY created_at, id`,
       [projectId],
     );
     return {
@@ -268,11 +283,105 @@ export async function reserveGeneration(
   });
 }
 
-export async function saveGeneration(
+// The project row serializes reservation and publication, never the container run.
+export async function buildGeneration(
   owner: string,
   projectId: string,
   generationId: string,
-  bundle: Awaited<ReturnType<typeof buildReactProject>>,
+  input: ReactSource | string,
+) {
+  const id = randomUUID();
+  const attempt = await transaction(async (client) => {
+    await ownedProject(client, owner, projectId, true);
+    let source: ReactSource;
+    let number = 1;
+    if (typeof input === "string") {
+      // Only the most recent failed attempt can be consumed. Its snapshot
+      // expires relative to the original request, even after multiple retries.
+      const previous = await client.query<{
+        snapshot: ReactSource;
+        attempt: number;
+        digest: string;
+      }>(
+        `SELECT b.snapshot,b.attempt,b.details->>'digest' digest
+       FROM generations g JOIN sandbox_builds b ON b.generation_id=g.id
+       WHERE g.project_id=$1 AND g.id=$2 AND b.id=$3 AND b.snapshot IS NOT NULL AND b.attempt<3
+       AND g.created_at>clock_timestamp()-interval '24 hours'
+       AND (g.status='failed' OR (g.status='pending' AND generation_deadline(g)<=clock_timestamp()))
+       AND NOT EXISTS (SELECT 1 FROM generations later WHERE later.project_id=g.project_id AND later.created_at>g.created_at)
+       FOR UPDATE OF g,b`,
+        [projectId, generationId, input],
+      );
+      if (!previous.rowCount)
+        throw new WorkbenchError(
+          409,
+          "此构建已重试、过期或已有更新的生成请求。",
+        );
+      source = previous.rows[0].snapshot;
+      number = previous.rows[0].attempt + 1;
+      if (buildInput(source).details.digest !== previous.rows[0].digest)
+        throw new WorkbenchError(409, "构建快照校验失败，请重新生成。");
+      await client.query(
+        "UPDATE sandbox_builds SET snapshot=NULL WHERE id=$1",
+        [input],
+      );
+      await client.query(
+        "UPDATE generations SET status='pending',detail=NULL,retry_started_at=clock_timestamp() WHERE id=$1",
+        [generationId],
+      );
+    } else {
+      source = input;
+      const pending = await client.query(
+        "SELECT 1 FROM generations WHERE id=$1 AND project_id=$2 AND status='pending' AND generation_deadline(generations)>clock_timestamp() FOR UPDATE",
+        [generationId, projectId],
+      );
+      if (!pending.rowCount)
+        throw new WorkbenchError(409, "生成请求已失效，请重试。");
+    }
+    const { body, details } = buildInput(source);
+    await client.query(
+      "INSERT INTO sandbox_builds(id,generation_id,attempt,snapshot,details) VALUES($1,$2,$3,$4,$5)",
+      [id, generationId, number, source, details],
+    );
+    return { source, body, details, number };
+  });
+  const details: BuildDetails = attempt.details;
+  try {
+    const bundle = await compile(id, attempt.source, attempt.body, details);
+    await saveGeneration(owner, projectId, generationId, id, details, bundle);
+  } catch (error) {
+    details.error =
+      error instanceof WorkbenchError
+        ? error.message
+        : "保存生成结果失败，请重试。";
+    const retryable =
+      attempt.number < 3 &&
+      (!(error instanceof BuildFailure) || error.retryable);
+    await transaction(async (client) => {
+      await ownedProject(client, owner, projectId, true);
+      const active = await client.query(
+        `UPDATE sandbox_builds SET details=$2,finished_at=clock_timestamp(),
+        snapshot=CASE WHEN $3 THEN snapshot ELSE NULL END
+        WHERE id=$1 AND snapshot IS NOT NULL AND finished_at IS NULL`,
+        [id, details, retryable],
+      );
+      if (active.rowCount)
+        await client.query(
+          "UPDATE generations SET status='failed',detail=$2 WHERE id=$1 AND status='pending'",
+          [generationId, details.error],
+        );
+    });
+    throw error;
+  }
+}
+
+async function saveGeneration(
+  owner: string,
+  projectId: string,
+  generationId: string,
+  buildId: string,
+  details: BuildDetails,
+  bundle: ReturnType<typeof finishReactProject>,
 ) {
   await transaction(async (client) => {
     const project = await ownedProject(client, owner, projectId, true);
@@ -282,6 +391,11 @@ export async function saveGeneration(
     );
     if (!generation.rowCount)
       throw new WorkbenchError(409, "生成请求已失效，请重试。");
+    const finished = await client.query(
+      "UPDATE sandbox_builds SET details=$2,finished_at=clock_timestamp(),snapshot=NULL WHERE id=$1 AND generation_id=$3 AND snapshot IS NOT NULL AND finished_at IS NULL",
+      [buildId, details, generationId],
+    );
+    if (!finished.rowCount) throw new WorkbenchError(409, "沙箱构建已失效。");
     const next = await client.query<{ number: number }>(
       "SELECT coalesce(max(number), 0) + 1 AS number FROM versions WHERE project_id = $1",
       [projectId],
@@ -328,7 +442,7 @@ export async function saveGeneration(
 
 export async function failGeneration(generationId: string, detail: string) {
   await database().query(
-    "UPDATE generations SET status = 'failed', detail = $2 WHERE id = $1 AND status = 'pending'",
+    "UPDATE generations SET status = 'failed', detail = $2 WHERE id = $1 AND status = 'pending' AND retry_started_at IS NULL",
     [generationId, detail],
   );
 }

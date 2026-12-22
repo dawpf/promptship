@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { Script } from "node:vm";
 import sanitizeHtml from "sanitize-html";
 import { objectValue, WorkbenchError } from "./http";
 
@@ -131,12 +130,6 @@ export function buildBundle(value: unknown) {
   ) {
     throw new WorkbenchError(502, "模型返回了无效的网页文件，请重试。");
   }
-  try {
-    new Script(source.js);
-  } catch {
-    throw new WorkbenchError(502, "模型生成的脚本有语法错误，请重试。");
-  }
-
   const body = sanitizeHtml(source.html, {
     allowedTags: tags,
     nonBooleanAttributes: sanitizeHtml.defaults.nonBooleanAttributes.filter(

@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
-import { build, type Plugin } from "esbuild";
 import { strToU8, zipSync } from "fflate";
 import {
   documentFormat,
@@ -28,12 +26,6 @@ const relativeFile = /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/i;
 const rootExtra =
   /^(?:index\.html|package(?:-lock)?\.json|tsconfig(?:\.[\w-]+)?\.json|vite\.config\.[cm]?[jt]s|[\w-]+\.(?:md|txt)|\.gitignore)$/i;
 const modelExtension = /\.(?:tsx?|jsx?|css|svg|json)$/;
-const reactImports = new Set([
-  "react",
-  "react/jsx-runtime",
-  "react-dom",
-  "react-dom/client",
-]);
 const entrySource = `import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 
@@ -216,70 +208,7 @@ export function modelBase(source: Source | null) {
   };
 }
 
-function virtualProject(files: Record<string, string>): Plugin {
-  return {
-    name: "promptship-project",
-    setup(builder) {
-      builder.onResolve({ filter: /.*/ }, (args) => {
-        if (args.kind === "entry-point") {
-          return { path: entry, namespace: "project" };
-        }
-        if (args.namespace !== "project") return;
-        if (reactImports.has(args.path)) {
-          return builder.resolve(args.path, {
-            resolveDir: process.cwd(),
-            kind: args.kind,
-          });
-        }
-        if (args.kind === "url-token" && args.path.startsWith("data:")) {
-          return { path: args.path, external: true };
-        }
-        if (args.path.startsWith("./") || args.path.startsWith("../")) {
-          const path = posix.normalize(
-            posix.join(posix.dirname(args.importer), args.path),
-          );
-          const resolved = [
-            path,
-            ...[".tsx", ".ts", ".jsx", ".js", ".css"].flatMap((extension) => [
-              path + extension,
-              path + "/index" + extension,
-            ]),
-          ].find(
-            (candidate) =>
-              Object.hasOwn(files, candidate) && allowedFile(candidate),
-          );
-          if (resolved) return { path: resolved, namespace: "project" };
-        }
-        return {
-          errors: [{ text: "Only project files and React may be imported" }],
-        };
-      });
-      builder.onLoad({ filter: /.*/, namespace: "project" }, (args) => {
-        const extension = posix.extname(args.path).slice(1);
-        const loader = args.path.endsWith(".module.css")
-          ? "local-css"
-          : extension === "svg"
-            ? "dataurl"
-            : extension;
-        if (
-          loader !== "tsx" &&
-          loader !== "ts" &&
-          loader !== "jsx" &&
-          loader !== "js" &&
-          loader !== "css" &&
-          loader !== "local-css" &&
-          loader !== "json" &&
-          loader !== "dataurl"
-        ) {
-          return { errors: [{ text: "Unsupported file format" }] };
-        }
-        return { contents: files[args.path], loader };
-      });
-    },
-  };
-}
-
-export async function buildReactProject(
+export function prepareReactProject(
   metadata: Record<string, unknown>,
   generated: [string, string][],
 ) {
@@ -307,61 +236,11 @@ export async function buildReactProject(
       "## 本地开发\n\n使用 Node.js 24。执行 `npm ci` 安装依赖，再运行 `npm run dev`。执行 `npm run build` 生成 dist/，使用 `npm run preview` 预览。\n",
   });
 
-  let assets: ReactAssets;
-  try {
-    const { outputFiles } = await build({
-      entryPoints: [entry],
-      outfile: "application.js",
-      write: false,
-      bundle: true,
-      platform: "browser",
-      format: "iife",
-      jsx: "automatic",
-      target: "es2022",
-      define: { "process.env.NODE_ENV": '"production"' },
-      minify: true,
-      logLevel: "silent",
-      plugins: [virtualProject(files)],
-    });
-    const js = outputFiles.find(({ path }) =>
-      path.endsWith("/application.js"),
-    )?.text;
-    const css =
-      outputFiles.find(({ path }) => path.endsWith("/application.css"))?.text ??
-      "";
-    if (
-      !js ||
-      /<\/style/i.test(css) ||
-      Buffer.byteLength(js + css) > 1_000_000
-    ) {
-      throw new WorkbenchError(
-        502,
-        "构建产物为空、过大或样式无效，请精简项目。",
-      );
-    }
-    assets = { js, css };
-  } catch (error) {
-    if (error instanceof WorkbenchError) throw error;
-    if (
-      !(error instanceof Error) ||
-      !("errors" in error) ||
-      !Array.isArray(error.errors) ||
-      !error.errors.length
-    )
-      throw error;
-    const issue = error.errors[0];
-    const reason =
-      issue.text === "Only project files and React may be imported"
-        ? "引用了不存在的文件或不支持的依赖"
-        : "请检查组件语法、导出和导入";
-    const file = issue.location?.file?.replace(/^project:/, "");
-    const location =
-      file && Object.hasOwn(files, file)
-        ? `（${file} 第 ${issue.location.line} 行）`
-        : "";
-    throw new WorkbenchError(502, `React 项目构建失败${location}，${reason}。`);
-  }
-  const source: ReactSource = { title, slug, summary, files };
+  return { title, slug, summary, files } satisfies ReactSource;
+}
+
+export function finishReactProject(source: ReactSource, assets: ReactAssets) {
+  const { title } = source;
   const document = appDocument(
     title,
     '<meta http-equiv="Content-Security-Policy" content="' +

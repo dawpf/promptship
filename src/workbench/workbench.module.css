@@ -663,3 +663,34 @@
   align-items: center;
   justify-content: space-between;
 }
+
+.buildDetails {
+  font-size: 13px;
+  min-width: 0;
+}
+.buildDetails summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+  color: var(--blue);
+}
+.versions .buildDetails[open] {
+  flex-basis: 100%;
+}
+.buildLog {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+}
+.buildLog code {
+  display: block;
+  font-size: 12px;
+  white-space: normal;
+}
+.buildLog strong {
+  display: block;
+  margin-top: 9px;
+}

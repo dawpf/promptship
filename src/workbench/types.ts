@@ -6,7 +6,31 @@ export type Version = {
   hasSource: boolean;
 };
 
+export type SandboxReport = {
+  name: string;
+  image: string;
+  exitCode: number | null;
+  elapsed: number;
+  cleanupMs: number;
+  cleaned: boolean;
+  compileMs?: number;
+  peak?: number;
+};
+export type BuildDetails = {
+  digest: string;
+  inputs: string[];
+  outputs?: { path: string; bytes: number; sha256: string }[];
+  report?: SandboxReport;
+  error?: string;
+};
+export type SandboxBuild = BuildDetails & {
+  id: string;
+  startedAt: string;
+  finishedAt: string | null;
+};
 export type Generation = {
+  sandbox: SandboxBuild[];
+  retryable: boolean;
   id: string;
   prompt: string;
   status: "pending" | "succeeded" | "failed" | "cancelled";

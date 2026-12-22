@@ -6,7 +6,7 @@
 
 ## 本地开发
 
-准备 Node.js 24、npm 和一个专用 PostgreSQL 数据库。首次启动时复制环境变量模板，填写数据库连接和大模型接入配置。
+准备 Node.js 24、npm 和一个专用 PostgreSQL 数据库。生成还需要独立的 Linux Rootless Podman 构建服务，详见[调用链、部署和验收](docs/SANDBOX.md)。本地可用 `PROMPTSHIP_BUILD_SOCKET` 指向受控的 Unix 套接字。没有沙箱时新构建失败，历史版本仍可访问。首次启动时复制环境变量模板，填写数据库连接和大模型接入配置。
 
 ```sh
 nvm use
@@ -25,7 +25,7 @@ npm run dev
 ## 验证
 
 - `npm run check` 检查格式、ESLint、TypeScript、生产构建和 HTTP 冒烟测试。
-- 每次使用全新的独立测试数据库运行迁移，避免重复运行耗尽 24 小时调用额度。构建后执行 `npx playwright install chromium`，设置 `PROMPTSHIP_TEST_DATABASE_URL` 并运行 `npm run test:workbench`。测试使用固定模型响应验证数据库、单次生成和失败后手动重试、版本、发布、项目搜索和永久删除，以及 Chromium 中的多标签页与预览刷新恢复。
+- 每次使用全新的独立测试数据库运行迁移，避免重复运行耗尽 24 小时调用额度。构建后执行 `npx playwright install chromium`，设置 `PROMPTSHIP_TEST_DATABASE_URL` 并运行 `npm run test:workbench`。如使用已配置 Rootless Podman 的独立 Linux 测试账户，可改用 `bash sandbox/ci.sh` 一并构建镜像、运行隔离探针、拉起测试服务并执行该集成测试。测试使用固定模型响应验证数据库、单次生成和失败后手动重试、版本、发布、项目搜索和永久删除，以及 Chromium 中的多标签页与预览刷新恢复。
 - 复测真实模型生成的两个产物时运行 `npm run test:generated -- GAME_PREVIEW_URL CHECKLIST_PREVIEW_URL`。2048 棋盘使用 `#board` 下的 `data-cell="0"` 到 `data-cell="15"` 及 `data-value`，状态以 `promptship.2048.state` 存储数字矩阵 `grid` 和分数。任务清单使用 `#add-form`、`#task-input`、`#task-list` 和以任务文字为可访问名称的复选框。
 - 按[组合验收场景](docs/PRODUCT.md#组合操作回归)使用独立样例执行 `npm run test:records -- budget=预览地址 task=预览地址 stock=预览地址 order=预览地址 cart=预览地址 contact=预览地址 board=预览地址`，可传其中一项。使用 Chromium 独立上下文复测桌面和手机宽度。下列控件约定只用于样例提示词。各行用 `.record`，全量汇总仅显示数值 `#total`，刷新保留数据。新增用 `#name`、`#add`，行内编辑、删除用 `.edit`、`.remove`，编辑时用 `#draft`、`#save`、`#cancel`，删除不弹窗。
   - budget 用 `#amount`、`#category`、`#filter`，分类为餐饮和交通。task 用 `.done` 和 `#filter`，筛选全部、已完成或未完成。stock 用 `#amount`、`#search`、`#sort` 升序。contact 用 `#phone`、`#search`。board 由 `.move` 在 `#todo` 和 `#done` 间移动。

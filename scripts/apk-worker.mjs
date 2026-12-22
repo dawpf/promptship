@@ -162,6 +162,9 @@ try {
       await pool.query(
         "DELETE FROM model_calls WHERE called_at < now() - interval '24 hours'",
       );
+      await pool.query(
+        "UPDATE sandbox_builds b SET snapshot=NULL FROM generations g WHERE g.id=b.generation_id AND b.snapshot IS NOT NULL AND g.created_at <= now()-interval '24 hours'",
+      );
       nextPrune = Date.now() + 60_000;
     }
     await cleanDeletedBuilds();
