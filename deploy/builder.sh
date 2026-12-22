@@ -8,7 +8,7 @@ install -d -m 755 "$base"
 export PATH=/usr/local/bin:/usr/bin:/bin
 rootless() (
   cd /var/lib/promptship-builder
-  exec runuser -u "$user" -- env -i HOME="$PWD" USER="$user" LOGNAME="$user" PATH="$PATH" \
+  exec /usr/sbin/runuser -u "$user" -- env -i HOME="$PWD" USER="$user" LOGNAME="$user" PATH="$PATH" \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" podman "$@"
 )
 systemctl start "user@$uid.service"
