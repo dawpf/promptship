@@ -202,6 +202,16 @@ try {
     assert.ok(firstZip[name], "Archive includes " + name);
   }
   assert.match(strFromU8(firstZip["src/components/Revision.tsx"]), /版本 1/);
+  assert.ok(firstZip["src/styles/label.module.css"]);
+  assert.ok(firstZip["src/data/budget.json"]);
+  assert.ok(!firstZip["src/notes.txt"] && !firstZip["./src/App.tsx"]);
+  assert.doesNotMatch(
+    Object.values(firstZip)
+      .map((bytes) => strFromU8(bytes))
+      .join(""),
+    /untrusted-/,
+  );
+  assert.doesNotMatch(firstJs, /untrusted-entry/);
   assert.equal(
     (await request(archivePath(1), "GET", undefined, workspaceOrigin, ""))
       .status,
@@ -498,6 +508,23 @@ try {
     await page.goto(live);
     const budget = artifactContent(page);
     await budget.locator("#revision").waitFor();
+    assert.equal(
+      await budget
+        .locator("h1")
+        .evaluate((el) => globalThis.getComputedStyle(el).color),
+      "rgb(17, 34, 51)",
+    );
+    assert.equal(
+      await budget
+        .locator("body")
+        .evaluate((el) =>
+          globalThis
+            .getComputedStyle(el)
+            .getPropertyValue("--base-size")
+            .trim(),
+        ),
+      "17px",
+    );
     assert.equal(await budget.locator("#revision").textContent(), "版本 2");
     await budget.getByRole("button", { name: "添加" }).click();
     assert.equal(await budget.locator("#balance").textContent(), "800");
@@ -599,15 +626,27 @@ try {
       );
       const validation = await (await request("/api/projects", "POST")).json();
       const validationPath = "/api/projects/" + validation.id;
-      for (const [prompt, reason] of [
-        ["校验保留", /包含平台预留文件/],
-        ["校验路径", /文件路径或扩展名无效/],
+      const invalidFiles = [
+        ["校验保留", /单文件超过/],
+        ["校验绝对路径", /路径/],
+        ["校验反斜杠", /路径/],
+        ["校验文件数", /超过 48 个文件/],
+        ["校验样式路径", /样式引用路径无效/],
+        ["校验目录", /路径/],
+        ["校验规范化重复", /文件路径重复/],
+        ["校验数据", /src\/data\.json.*JSON/],
+        ["校验引用", /src\/App\.tsx.*引用了不存在的文件/],
+        ["校验依赖", /不支持的依赖/],
+        ["校验缺少入口", /src\/App\.tsx/],
+        ["校验总量", /项目总大小/],
+        ["校验路径", /路径/],
         ["校验重复", /文件路径重复/],
         ["校验大小", /单文件超过/],
         ["校验空白", /文件内容为空/],
         ["校验字符", /文件包含空字符/],
         ["校验构建", /引用了不存在的文件/],
-      ]) {
+      ];
+      for (const [prompt, reason] of invalidFiles) {
         const previous = modelRequests();
         const result = await request(validationPath + "/generate", "POST", {
           prompt,
@@ -620,7 +659,7 @@ try {
       }
       const rejected = await (await request(validationPath)).json();
       assert.equal(rejected.versions.length, 0);
-      assert.equal(rejected.generations.length, 7);
+      assert.equal(rejected.generations.length, invalidFiles.length);
       assert.ok(rejected.generations.every((g) => g.status === "failed"));
       const retryInput = { prompt: "手动重试与筛选", baseVersion: null };
       const beforeRetry = modelRequests();
