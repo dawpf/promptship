@@ -429,7 +429,20 @@ try {
     const downloadEvent = page.waitForEvent("download");
     await page.getByRole("link", { name: "下载源码 V1" }).click();
     assert.match((await downloadEvent).suggestedFilename(), /-v1\.zip/);
-    await checkTaskReload(page, draft);
+    await checkTaskReload(page, draft, async (done) => {
+      const shell = page.frame({ url: taskV1.versions[0].previewUrl });
+      assert.ok(shell);
+      await shell.waitForFunction((expected) => {
+        const storageKey = "promptship:" + globalThis.location.pathname;
+        const stored = JSON.parse(
+          globalThis.localStorage.getItem(storageKey) || "{}",
+        );
+        const tasks = JSON.parse(stored["regression-checklist"] || "[]");
+        return (
+          tasks.find(({ text }) => text === "复测已完成任务")?.done === expected
+        );
+      }, done);
+    });
     const hiddenPart = draft.locator("#hidden-part");
     assert.equal(await hiddenPart.getAttribute("hidden"), "");
     assert.equal(await hiddenPart.isVisible(), false);
