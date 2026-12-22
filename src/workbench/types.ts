@@ -14,7 +14,14 @@ export type Generation = {
   detail: string | null;
 };
 
-export type ProjectListItem = { id: string; title: string };
+export type ProjectListItem = {
+  id: string;
+  title: string;
+  updatedAt: string;
+  publishedVersion: number | null;
+  latestVersion: number | null;
+  busy: boolean;
+};
 
 export type ApkBuild = {
   id: string;
@@ -23,9 +30,11 @@ export type ApkBuild = {
   detail: string | null;
 };
 
-export type Project = ProjectListItem & {
+export type Project = Pick<
+  ProjectListItem,
+  "id" | "title" | "publishedVersion"
+> & {
   slug: string | null;
-  publishedVersion: number | null;
   publishUrl: string | null;
   versions: Version[];
   generations: Generation[];

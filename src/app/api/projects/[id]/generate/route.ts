@@ -16,6 +16,7 @@ import {
   failGeneration,
   readProject,
   reserveGeneration,
+  reserveCorrection,
   saveGeneration,
 } from "../../../../../workbench/server/repository";
 
@@ -52,7 +53,13 @@ export async function POST(
       generationId,
     );
     try {
-      const bundle = await generateApplication(prompt, attempt.source, config);
+      const bundle = await generateApplication(
+        prompt,
+        attempt.source,
+        config,
+        attempt.id,
+        reserveCorrection,
+      );
       await saveGeneration(owner, projectId, attempt.id, bundle);
     } catch (error) {
       const detail =

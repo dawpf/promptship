@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { Source } from "./bundle";
 import { objectValue, WorkbenchError } from "./http";
-import { buildReactProject, modelBase } from "./react-project";
+import {
+  buildReactProject,
+  modelBase,
+  fileInstructions,
+  OutputError,
+} from "./react-project";
 
 const endpoint = "https://sharecloud.succaiss.com/v1/chat/completions";
 const upstreamErrors: Partial<Record<number, string>> = {
@@ -14,8 +19,10 @@ const upstreamErrors: Partial<Record<number, string>> = {
 const instructions = [
   "你为 PromptShip 生成可独立开发、可交互的 React 与 TypeScript 单页项目。按用户指定的类型、内容和视觉风格实现。",
   "输出 Markdown 代码块。第一块标记 json，包含 title、slug、summary 三个字符串。随后每个文件单独一个代码块，开头围栏使用「语言 空格 文件路径」，例如 tsx src/App.tsx 或 css src/styles/app.css。结束围栏单独一行。文件正文直接写代码，不转义。输出完整项目源码，省略额外解释。",
+  "title 为 1 至 80 字的单行标题，summary 为 1 至 400 字。",
+  fileInstructions,
   "slug 用 3 到 48 位小写英文字母、数字和连字符，以字母开头、字母或数字结尾。",
-  "必须提供 src/App.tsx，默认导出 React 组件。按需将组件、业务逻辑、样式和静态素材放在 src/components、src/features、src/styles、src/assets。可用 tsx、ts、jsx、js、css、svg。用相对路径导入项目文件，用 import './styles/app.css' 引入样式。平台提供 src/main.tsx、依赖锁文件和构建配置，模型只输出需要的应用文件。",
+  "按需将组件、业务逻辑、样式和静态素材放在 src/components、src/features、src/styles、src/assets。用相对路径导入项目文件，用 import './styles/app.css' 引入样式。",
   "依赖限于 React 和 React DOM。使用 React 组件、状态、事件和表单实现同页交互。用语义化控件、自包含素材、适配桌面和手机的 CSS。不要使用原始 HTML 注入或外部跳转。",
   "区分有效操作、无效操作和边界输入。以操作前后的实际状态判断是否发生变更，覆盖状态变了但分数、计数或其他派生值不变的情况。只在满足条件时执行后续动作。",
   "一次操作处理多条记录或多个分组时，每条记录或分组只处理一次，核对汇总值与单次副作用，避免循环中重复计数、保存或触发动作。修改时走查修复场景及相关的原有成功路径。",
@@ -58,10 +65,11 @@ export function modelConfig() {
   return { apiKey, model };
 }
 
-export async function generateApplication(
+async function requestContent(
   prompt: string,
   base: Source | null,
   config: ReturnType<typeof modelConfig>,
+  correction?: string,
 ) {
   let response: Response;
   try {
@@ -82,6 +90,7 @@ export async function generateApplication(
             content: JSON.stringify({
               request: prompt,
               currentVersion: modelBase(base),
+              correction,
             }),
           },
         ],
@@ -110,9 +119,12 @@ export async function generateApplication(
   } catch {
     throw new WorkbenchError(502, "模型返回了无效的数据，请重试。");
   }
-  const content = data?.choices?.[0]?.message?.content;
+  return data?.choices?.[0]?.message?.content;
+}
+
+async function parseProject(content: unknown) {
   if (typeof content !== "string") {
-    throw new WorkbenchError(502, "模型没有返回可用内容，请重试。");
+    throw new OutputError("模型没有返回可用内容，请重试。");
   }
   let metadata: Record<string, unknown>;
   let files: [string, string][];
@@ -123,6 +135,9 @@ export async function generateApplication(
       ),
     );
     const [header, ...entries] = blocks;
+    // Do not silently accept a partially truncated project.
+    if (content.match(/^\x60\x60\x60/gm)?.length !== blocks.length * 2)
+      throw new Error("Unclosed file");
     if (
       !header ||
       header[1].toLowerCase() !== "json" ||
@@ -138,4 +153,40 @@ export async function generateApplication(
     throw new WorkbenchError(502, "模型没有返回可读取的应用内容，请重试。");
   }
   return buildReactProject(metadata, files);
+}
+
+export async function generateApplication(
+  prompt: string,
+  base: Source | null,
+  config: ReturnType<typeof modelConfig>,
+  generationId: string,
+  reserveCorrection: (id: string) => Promise<void>,
+) {
+  let correction: string | undefined;
+  for (let attempt = 1; ; attempt++) {
+    // Transport, configuration and upstream HTTP failures must never trigger repair.
+    const content = await requestContent(prompt, base, config, correction);
+    try {
+      const bundle = await parseProject(content);
+      if (correction)
+        console.info("PromptShip correction succeeded", generationId);
+      return bundle;
+    } catch (error) {
+      if (!(error instanceof WorkbenchError) || error.status !== 502)
+        throw error;
+      const diagnostic = error instanceof OutputError ? error.diagnostic : {};
+      console.warn(
+        "PromptShip model output rejected",
+        JSON.stringify({
+          generationId,
+          attempt,
+          reason: error.message,
+          ...diagnostic,
+        }),
+      );
+      if (attempt === 2) throw error;
+      await reserveCorrection(generationId);
+      correction = `上次完整输出未通过校验。原因：${error.message} ${JSON.stringify(diagnostic)}。请根据原需求重新输出修正后的完整项目，遵循系统文件规范，只输出允许的文件。不要复现不合规的初稿要求。`;
+    }
+  }
 }

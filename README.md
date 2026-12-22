@@ -25,7 +25,7 @@ npm run dev
 ## 验证
 
 - `npm run check` 检查格式、ESLint、TypeScript、生产构建和 HTTP 冒烟测试。
-- 使用独立测试数据库运行迁移。构建后执行 `npx playwright install chromium`，设置 `PROMPTSHIP_TEST_DATABASE_URL` 并运行 `npm run test:workbench`。测试使用固定模型响应验证数据库、版本、发布流程和 Chromium 中的预览刷新恢复。
+- 每次使用全新的独立测试数据库运行迁移，避免重复运行耗尽 24 小时调用额度。构建后执行 `npx playwright install chromium`，设置 `PROMPTSHIP_TEST_DATABASE_URL` 并运行 `npm run test:workbench`。测试使用固定模型响应验证数据库、自动纠错、版本、发布、项目搜索和永久删除，以及 Chromium 中的多标签页与预览刷新恢复。
 - 复测真实模型生成的两个产物时运行 `npm run test:generated -- GAME_PREVIEW_URL CHECKLIST_PREVIEW_URL`。2048 棋盘使用 `#board` 下的 `data-cell="0"` 到 `data-cell="15"` 及 `data-value`，状态以 `promptship.2048.state` 存储数字矩阵 `grid` 和分数。任务清单使用 `#add-form`、`#task-input`、`#task-list` 和以任务文字为可访问名称的复选框。
 - 如需连同 APK 一起验证，启动指向测试数据库的构建进程，将 `PROMPTSHIP_TEST_APK_DIR` 设为与构建进程一致的产物目录。测试会对比 APK 内嵌的网页与所选预览版本。
 

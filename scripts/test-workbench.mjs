@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { createServer, get } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +90,8 @@ async function request(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(12_000),
+  }).catch((cause) => {
+    throw new Error(method + " " + path + " failed", { cause });
   });
   return response;
 }
@@ -213,6 +215,7 @@ try {
     "",
   );
   assert.equal(otherOwner.status, 201);
+  const extra = await otherOwner.json();
   const otherCookie = otherOwner.headers.get("set-cookie").split(";")[0];
   assert.equal(
     (
@@ -412,7 +415,8 @@ try {
   const taskV1 = await taskV1Response.json();
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     const separator = cookie.indexOf("=");
     await page.context().addCookies([
@@ -521,6 +525,356 @@ try {
     await artifactContent(page)
       .getByRole("heading", { name: legacySource.title })
       .waitFor();
+    // Only fixtures created in this run are eligible for deletion.
+    const audit = new pg.Client({ connectionString: databaseUrl });
+    await audit.connect();
+    try {
+      const calls = async () =>
+        Number(
+          (
+            await audit.query(
+              "SELECT count(*) FROM model_calls WHERE called_at >= now()-interval '24 hours'",
+            )
+          ).rows[0].count,
+        );
+      assert.equal(
+        (await request(legacyPath, "DELETE", { title: legacy.title })).status,
+        200,
+      );
+      assert.equal(
+        (await fetch(legacyData.versions[0].previewUrl)).status,
+        404,
+      );
+      const removeBody = { title: reopen.title, confirmation: reopen.title };
+      for (const [given, origin, session, status] of [
+        [removeBody, "https://other.example", cookie, 403],
+        [removeBody, workspaceOrigin, otherCookie, 404],
+        [{ title: reopen.title }, workspaceOrigin, cookie, 409],
+        [
+          { ...removeBody, confirmation: "不匹配" },
+          workspaceOrigin,
+          cookie,
+          409,
+        ],
+        [{ ...removeBody, title: "旧名称" }, workspaceOrigin, cookie, 409],
+      ])
+        assert.equal(
+          (await request(path, "DELETE", given, origin, session)).status,
+          status,
+        );
+      assert.equal((await fetch(live)).status, 200);
+      const trial = await (await request("/api/projects", "POST")).json();
+      const trialPath = "/api/projects/" + trial.id;
+      let count = await calls();
+      for (const prompt of ["模拟密钥无效", "模拟额度不足", "故障"]) {
+        assert.equal(
+          (
+            await request(trialPath + "/generate", "POST", {
+              prompt,
+              baseVersion: null,
+            })
+          ).status,
+          502,
+        );
+        count += prompt === "故障" ? 2 : 1;
+        assert.equal(await calls(), count);
+      }
+      const failed = await (await request(trialPath)).json();
+      assert.equal(failed.versions.length, 0);
+      assert.equal(failed.generations.length, 3);
+      assert.equal(
+        (await request(trialPath, "DELETE", { title: trial.title })).status,
+        200,
+      );
+      const repair = await (await request("/api/projects", "POST")).json();
+      const repairPath = "/api/projects/" + repair.id;
+      let baseVersion = null;
+      for (const prompt of [
+        "校验保留",
+        "校验路径",
+        "校验重复",
+        "校验大小",
+        "校验空白",
+        "校验字符",
+        "校验构建",
+      ]) {
+        const result = await request(repairPath + "/generate", "POST", {
+          prompt,
+          baseVersion,
+        });
+        assert.equal(result.status, 200, prompt);
+        const saved = await result.json();
+        baseVersion = (baseVersion ?? 0) + 1;
+        count += 2;
+        assert.equal(await calls(), count);
+        assert.equal(saved.generations.length, baseVersion);
+        assert.equal(saved.versions.length, baseVersion);
+        assert.equal(saved.versions[0].number, baseVersion);
+      }
+      assert.match(output, /文件路径重复/);
+      assert.doesNotMatch(output, /private-client|upstream-only-detail/);
+      const repairTitle = (await (await request(repairPath)).json()).title;
+      const pendingId = randomUUID();
+      await audit.query(
+        "INSERT INTO generations(id,project_id,prompt,status) VALUES($1,$2,'pending','pending')",
+        [pendingId, repair.id],
+      );
+      assert.equal(
+        (await request(repairPath, "DELETE", { title: repairTitle })).status,
+        409,
+      );
+      await audit.query(
+        "UPDATE generations SET created_at=now()-interval '3 minutes' WHERE id=$1",
+        [pendingId],
+      );
+      const cleanupId = randomUUID();
+      await audit.query(
+        "INSERT INTO apk_builds(id,project_id,version,status) VALUES($1,$2,1,'building')",
+        [cleanupId, repair.id],
+      );
+      assert.equal(
+        (await request(repairPath, "DELETE", { title: repairTitle })).status,
+        409,
+      );
+      await audit.query(
+        "UPDATE apk_builds SET updated_at=now()-interval '13 minutes' WHERE id=$1",
+        [cleanupId],
+      );
+      const duplicate = await Promise.all(
+        [1, 2].map(() => request(repairPath, "DELETE", { title: repairTitle })),
+      );
+      assert.deepEqual(duplicate.map((r) => r.status).sort(), [200, 404]);
+      if (!apkDirectory)
+        assert.equal(
+          (
+            await audit.query("SELECT 1 FROM apk_cleanup WHERE build_id=$1", [
+              cleanupId,
+            ])
+          ).rowCount,
+          1,
+        );
+
+      // Populate a separate browser session with more than a page of empty projects.
+      const extraPath = "/api/projects/" + extra.id;
+      await request(
+        extraPath,
+        "PATCH",
+        { title: "最早的项目" },
+        workspaceOrigin,
+        otherCookie,
+      );
+      await audit.query(
+        `INSERT INTO projects(id,owner_hash,title)
+         SELECT gen_random_uuid(), owner_hash, '分页测试 '||n FROM projects CROSS JOIN generate_series(1,41) n WHERE id=$1`,
+        [extra.id],
+      );
+      const later = await (
+        await request(
+          "/api/projects?offset=40",
+          "GET",
+          undefined,
+          workspaceOrigin,
+          otherCookie,
+        )
+      ).json();
+      assert.equal(later.at(-1).id, extra.id);
+      assert.deepEqual(
+        await (
+          await request("/api/projects?q=" + encodeURIComponent("最早"))
+        ).json(),
+        [],
+      );
+      const small = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+      });
+      small.setDefaultTimeout(8000);
+      await small.context().addCookies([
+        {
+          name: otherCookie.split("=")[0],
+          value: otherCookie.split("=")[1],
+          url: workspaceOrigin,
+        },
+      ]);
+      await small.goto(workspace);
+      await small.getByRole("button", { name: /切换项目/ }).click();
+      await small.getByRole("button", { name: "查看更多项目" }).click();
+      await small
+        .getByRole("button", { name: "管理项目 最早的项目" })
+        .waitFor();
+      await small.getByRole("searchbox").fill("最早");
+      await small.getByRole("button", { name: /^最早的项目/ }).click();
+      await small
+        .getByRole("button", { name: "切换项目，当前为 最早的项目" })
+        .waitFor();
+      await small.reload();
+      await small
+        .getByRole("button", { name: "切换项目，当前为 最早的项目" })
+        .waitFor();
+      assert.ok(
+        await small.evaluate(
+          () =>
+            globalThis.document.documentElement.scrollWidth <=
+            globalThis.innerWidth,
+        ),
+      );
+      await small.close();
+
+      await page.goto(workspace);
+      const button = (name) => page.getByRole("button", { name, exact: true });
+      const manage = async (title, action = "删除项目") => {
+        await page.getByRole("button", { name: /切换项目/ }).click();
+        await button("管理项目 " + title).click();
+        await button(action).click();
+      };
+      const activeTitle = taskV1.title;
+      await button("切换项目，当前为 " + activeTitle).waitFor();
+      const draftInput = page.getByLabel("应用需求");
+      await draftInput.fill("保留我的未发送内容");
+      const empty = await (await request("/api/projects", "POST")).json();
+      await manage(empty.title, "重命名");
+      await page.getByRole("dialog").getByLabel("项目名称").fill("空项目验收");
+      await button("保存").click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await manage("空项目验收");
+      assert.equal(
+        await button("取消").evaluate(
+          (el) => el === el.ownerDocument.activeElement,
+        ),
+        true,
+      );
+      await button("取消").click();
+      assert.equal((await request("/api/projects/" + empty.id)).status, 200);
+      await manage("空项目验收");
+      await button("永久删除").click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      assert.equal((await request("/api/projects/" + empty.id)).status, 404);
+      assert.equal(await draftInput.inputValue(), "保留我的未发送内容");
+      const beforeDelete = await calls();
+      const secondTab = await page.context().newPage();
+      secondTab.setDefaultTimeout(8000);
+      await secondTab.goto(workspace);
+      await secondTab
+        .getByRole("button", { name: "切换项目，当前为 " + activeTitle })
+        .waitFor();
+      await manage(activeTitle);
+      const confirmation = page.getByLabel("输入完整项目名称以确认删除");
+      await confirmation.fill("错误");
+      assert.ok(await button("永久删除").isDisabled());
+      await confirmation.fill(activeTitle);
+      await button("永久删除").click();
+      await button("切换项目，当前为 " + reopen.title).waitFor();
+      await secondTab
+        .getByText("当前项目已在其他页面删除。", { exact: false })
+        .first()
+        .waitFor();
+      await secondTab.close();
+      assert.equal((await fetch(taskPublished.publishUrl)).status, 404);
+      assert.equal((await fetch(live)).status, 200);
+      await manage(reopen.title);
+      await confirmation.fill(reopen.title);
+      await button("永久删除").click();
+      await page.getByRole("heading", { name: "从一句需求开始" }).waitFor();
+      await page.reload();
+      await page.getByRole("heading", { name: "从一句需求开始" }).waitFor();
+      assert.equal(
+        await page.evaluate(() =>
+          globalThis.localStorage.getItem("promptship:last-project"),
+        ),
+        null,
+      );
+      assert.deepEqual(await (await request("/api/projects")).json(), []);
+      for (const url of [
+        live,
+        live + "/document",
+        live + "/assets/1/application.js",
+        live + "/assets/2/application.css",
+        previewUrl,
+        previewUrl + "/assets/application.js",
+        second.versions[0].previewUrl,
+      ]) {
+        assert.equal((await fetch(url)).status, 404, url);
+      }
+      for (const url of [path, archivePath(1), archivePath(2)])
+        assert.equal((await request(url)).status, 404);
+      for (const [table, key] of [
+        ["projects", "id"],
+        ["versions", "project_id"],
+        ["generations", "project_id"],
+        ["apk_builds", "project_id"],
+      ]) {
+        assert.equal(
+          (
+            await audit.query(
+              "SELECT 1 FROM " + table + " WHERE " + key + "=ANY($1::uuid[])",
+              [
+                [
+                  project.id,
+                  legacy.id,
+                  trial.id,
+                  repair.id,
+                  taskV1.id,
+                  empty.id,
+                ],
+              ],
+            )
+          ).rowCount,
+          0,
+        );
+      }
+      if (apkDirectory) {
+        const id = reopen.builds[0].id;
+        assert.equal((await request(path + "/apk/" + id)).status, 404);
+        for (let i = 0; i < 30; i++) {
+          if (
+            !(
+              await audit.query("SELECT 1 FROM apk_cleanup WHERE build_id=$1", [
+                id,
+              ])
+            ).rowCount
+          )
+            break;
+          await delay(200);
+        }
+        assert.ok(
+          !(await readdir(apkDirectory)).some((name) =>
+            name.startsWith(id + "-"),
+          ),
+        );
+      }
+      assert.equal(await calls(), beforeDelete);
+      const replacement = await (await request("/api/projects", "POST")).json();
+      const replacementPath = "/api/projects/" + replacement.id;
+      assert.equal(
+        (await request(replacementPath, "PATCH", { title: reopen.title }))
+          .status,
+        200,
+      );
+      assert.equal(
+        (
+          await request(replacementPath + "/generate", "POST", {
+            prompt: v1Input.prompt,
+            baseVersion: null,
+          })
+        ).status,
+        200,
+      );
+      const replacementLive = await (
+        await request(replacementPath + "/publish", "POST", { version: 1 })
+      ).json();
+      assert.equal(replacementLive.title, reopen.title);
+      assert.notEqual(replacementLive.publishUrl, live);
+      assert.equal((await fetch(replacementLive.publishUrl)).status, 200);
+      assert.equal((await fetch(live)).status, 404);
+      assert.equal(
+        (await request(replacementPath, "DELETE", removeBody)).status,
+        200,
+      );
+      console.log(
+        "Passed bounded model repair, quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
+      );
+    } finally {
+      await audit.end();
+    }
   } finally {
     await browser.close();
   }
