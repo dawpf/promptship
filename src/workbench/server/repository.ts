@@ -43,7 +43,7 @@ async function transaction<T>(run: (client: PoolClient) => Promise<T>) {
   }
 }
 
-type ProjectRow = ProjectListItem & {
+type ProjectRow = Pick<ProjectListItem, "id" | "title"> & {
   public_id: string;
   slug: string | null;
   published_version: number | null;
@@ -83,13 +83,62 @@ function makeVersion(row: VersionRow): Version {
   };
 }
 
-export async function listProjects(owner: string): Promise<ProjectListItem[]> {
+export async function listProjects(
+  owner: string,
+  search = "",
+  offset = 0,
+): Promise<ProjectListItem[]> {
   return (
     await database().query<ProjectListItem>(
-      "SELECT id, title FROM projects WHERE owner_hash = $1 ORDER BY updated_at DESC LIMIT 40",
-      [owner],
+      `SELECT id, title, updated_at AS "updatedAt", published_version AS "publishedVersion",
+          (SELECT max(number) FROM versions WHERE project_id = projects.id) AS "latestVersion",
+          EXISTS (SELECT 1 FROM generations WHERE project_id = projects.id AND status = 'pending'
+                    AND created_at >= now() - interval '2 minutes')
+          OR EXISTS (SELECT 1 FROM apk_builds WHERE project_id = projects.id AND
+              (status = 'queued' OR (status = 'building' AND updated_at >= now() - interval '12 minutes'))) AS busy
+       FROM projects WHERE owner_hash = $1 AND strpos(lower(title), lower($2)) > 0
+       ORDER BY updated_at DESC, id DESC LIMIT 40 OFFSET $3`,
+      [owner, search, offset],
     )
   ).rows;
+}
+
+export async function deleteProject(
+  owner: string,
+  projectId: string,
+  title: unknown,
+  confirmation: unknown,
+) {
+  await transaction(async (client) => {
+    const project = await ownedProject(client, owner, projectId, true);
+    if (title !== project.title)
+      throw new WorkbenchError(409, "项目名称已变化，请重新打开项目列表。");
+    if (project.published_version !== null && confirmation !== project.title)
+      throw new WorkbenchError(
+        409,
+        "项目已发布，请重新核对并输入完整项目名称。",
+      );
+    const pending = await client.query(
+      `SELECT 1 FROM generations WHERE project_id=$1 AND status='pending'
+        AND created_at >= now() - interval '2 minutes'`,
+      [projectId],
+    );
+    const builds = await client.query(
+      `SELECT id, status='queued' OR (status='building' AND updated_at >= now() - interval '12 minutes') AS busy
+       FROM apk_builds WHERE project_id=$1 FOR UPDATE`,
+      [projectId],
+    );
+    if (pending.rowCount || builds.rows.some((row) => row.busy))
+      throw new WorkbenchError(409, "项目正在生成或打包，请等待完成后再删除。");
+    await client.query(
+      "INSERT INTO apk_cleanup (build_id) SELECT id FROM apk_builds WHERE project_id=$1",
+      [projectId],
+    );
+    await client.query("DELETE FROM projects WHERE id=$1 AND owner_hash=$2", [
+      projectId,
+      owner,
+    ]);
+  });
 }
 
 export async function createProject(owner: string): Promise<Project> {
@@ -158,6 +207,32 @@ export async function readProject(
   };
 }
 
+async function checkQuota(client: PoolClient) {
+  await client.query("SELECT pg_advisory_xact_lock(18422701)");
+  const quota = await client.query<{ used: number }>(
+    "SELECT count(*)::integer AS used FROM model_calls WHERE called_at >= now() - interval '24 hours'",
+  );
+  if (quota.rows[0].used >= 60) {
+    throw new WorkbenchError(
+      429,
+      "工作台已达到过去 24 小时的生成次数上限，请稍后重试。",
+    );
+  }
+}
+
+export async function reserveCorrection(generationId: string) {
+  await transaction(async (client) => {
+    const pending = await client.query(
+      "SELECT 1 FROM generations WHERE id=$1 AND status='pending' FOR UPDATE",
+      [generationId],
+    );
+    if (!pending.rowCount)
+      throw new WorkbenchError(409, "生成请求已失效，请重试。");
+    await checkQuota(client);
+    await client.query("INSERT INTO model_calls DEFAULT VALUES");
+  });
+}
+
 export async function reserveGeneration(
   owner: string,
   projectId: string,
@@ -190,16 +265,7 @@ export async function reserveGeneration(
     if (baseVersion === null && base.rowCount) {
       throw new WorkbenchError(400, "请先选择一个已有版本。");
     }
-    await client.query("SELECT pg_advisory_xact_lock(18422701)");
-    const quota = await client.query<{ used: number }>(
-      "SELECT count(*)::integer AS used FROM generations WHERE created_at >= now() - interval '24 hours'",
-    );
-    if (quota.rows[0].used >= 60) {
-      throw new WorkbenchError(
-        429,
-        "工作台已达到过去 24 小时的生成次数上限，请稍后重试。",
-      );
-    }
+    await checkQuota(client);
     const reserved = await client.query(
       "INSERT INTO generations (id, project_id, prompt, base_version, status) VALUES ($1, $2, $3, $4, 'pending') ON CONFLICT (id) DO NOTHING",
       [id, projectId, prompt, baseVersion],

@@ -229,8 +229,8 @@
   z-index: 2;
   inset-inline-end: 0;
   inset-block-start: calc(100% + 6px);
-  width: min(17rem, 70vw);
-  max-height: min(20rem, 60vh);
+  width: min(22rem, calc(100vw - 36px));
+  max-height: min(26rem, 65dvh);
   padding: 5px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -253,7 +253,7 @@
   background: transparent;
   cursor: pointer;
 }
-.pickerList button[aria-selected="true"] {
+.pickerList button[aria-current="true"] {
   color: var(--blue);
   background: var(--blue-soft);
 }
@@ -594,4 +594,72 @@
   .titleEditor input {
     font-size: 16px;
   }
+}
+
+.projectInput {
+  box-sizing: border-box;
+  padding: 9px 12px;
+  width: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 16px;
+}
+.pickerList .projectInput {
+  position: sticky;
+  top: 0;
+  margin-bottom: 4px;
+}
+.pickerList p {
+  padding: 12px;
+}
+.projectItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-block: 3px;
+}
+.projectItem button {
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.projectItem small {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.projectMenu {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 6px;
+  background: var(--sidebar);
+  border-radius: 6px;
+}
+.projectMenu button {
+  justify-content: center;
+}
+.projectMenu .deleteAction,
+.deleteAction svg {
+  color: var(--error);
+}
+.danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: white;
+}
+.danger:hover:enabled {
+  background: #842713;
+}
+.notice {
+  padding: 4px 18px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }

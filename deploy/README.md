@@ -48,7 +48,9 @@ bash deploy/deploy.sh SSH_HOST main
 
 脚本归档指定提交，在操作机执行完整检查和构建，再将产物上传到服务器。激活脚本对 PromptShip 加锁，在新目录准备依赖并检查健康响应。同一健康版本可重复部署。首次部署健康后，执行 `systemctl enable promptship.service` 将服务加入开机启动。
 
-当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间应覆盖服务端模型时限和版本保存。
+当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，覆盖两轮各 52 秒的模型调用及版本保存。
+
+迁移 `006_project_cleanup.sql` 新增 `model_calls` 和 `apk_cleanup`。迁移会从过去 24 小时的生成记录初始化匿名调用时间，触发器记录新增生成，纠错调用另行计数。发布时按上文重启 APK 服务，使它从新版本处理清理任务和过期计数。检查 `SELECT count(*), min(retry_at) FROM apk_cleanup` 和服务日志。清理失败时保留任务，一分钟后重试。回退前确认清理队列已清空，保留新增表和触发器。回退应用版本无法撤销已提交的永久删除。
 
 验证时从服务器外访问站点，并确认 HTTPS 证书校验、首页和健康端点全部通过。
 

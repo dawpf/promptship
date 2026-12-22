@@ -39,9 +39,11 @@ globalThis.fetch = async (input, init) => {
   if (request.model !== process.env.PROMPTSHIP_MODEL_ID) {
     throw new Error("Unexpected model ID");
   }
-  const { request: prompt, currentVersion } = JSON.parse(
-    request.messages[1].content,
-  );
+  const {
+    request: prompt,
+    currentVersion,
+    correction,
+  } = JSON.parse(request.messages[1].content);
   if (prompt === "模拟密钥无效" || prompt === "模拟额度不足") {
     return globalThis.Response.json(
       { error: { message: "upstream-only-detail" } },
@@ -52,6 +54,32 @@ globalThis.fetch = async (input, init) => {
     return globalThis.Response.json({
       choices: [{ message: { content: "请先安装框架，再创建项目。" } }],
     });
+  }
+  if (prompt.startsWith("校验")) {
+    const faults = {
+      校验保留: ["src/main.tsx", "包含平台预留文件"],
+      校验路径: ["src/private-client.module.css", "文件路径或扩展名无效"],
+      校验重复: ["src/app.tsx", "文件路径重复"],
+      校验大小: ["src/large.css", "单文件超过", "字".repeat(22000)],
+      校验空白: ["src/empty.ts", "文件内容为空", "  "],
+      校验字符: ["src/zero.ts", "文件包含空字符", "\0"],
+      校验构建: ["src/broken.ts", "引用了不存在的文件"],
+    };
+    const [path, reason, value = "invalid"] = faults[prompt];
+    if (!correction || !correction.includes(reason)) {
+      return modelResponse({
+        title: "校验初稿",
+        slug: "test-bad",
+        summary: "失败",
+        files: {
+          "src/App.tsx":
+            prompt === "校验构建"
+              ? 'import "./unknown"; export default function App(){return null}'
+              : "export default function App(){return null}",
+          [path]: value,
+        },
+      });
+    }
   }
   await delay(350);
   if (prompt.startsWith("回归任务清单")) {

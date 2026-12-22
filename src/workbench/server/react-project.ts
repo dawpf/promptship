@@ -17,8 +17,28 @@ import lockfile from "./react-template/package-lock.json";
 
 export type ReactAssets = { js: string; css: string };
 
+const maxFiles = 24;
+const maxBytes = 65536;
+const maxTotal = 228000;
+const maxPath = 160;
 const entry = "src/main.tsx";
 const declaration = "src/promptship.d.ts";
+export const fileInstructions = `仅提交 src/ 下的应用代码，必须有默认导出组件 src/App.tsx。路径大小写准确，目录和文件主名只用英文字母、数字、下划线和连字符，扩展名限 tsx、ts、jsx、js、css、svg。路径最多 ${maxPath} 字符，不区分大小写禁止重复。禁止输出平台提供的 ${entry}、${declaration}、HTML、依赖清单、锁文件和构建配置。最多 ${maxFiles} 个非空文件，不含空字符，UTF-8 单文件不超过 ${maxBytes} 字节，合计不超过 ${maxTotal} 字节。输出前检查相对导入都能解析，不能遗漏代码块。`;
+
+export class OutputError extends WorkbenchError {
+  constructor(
+    message: string,
+    readonly diagnostic: {
+      file?: number;
+      path?: string;
+      bytes?: number;
+      total?: number;
+      line?: number;
+    } = {},
+  ) {
+    super(502, message);
+  }
+}
 const modelFile =
   /^src\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:tsx?|jsx?|css|svg)$/i;
 const reactImports = new Set([
@@ -111,7 +131,7 @@ export function isReactSource(source: Source): source is ReactSource {
 
 function allowedFile(path: string) {
   return (
-    path.length <= 160 &&
+    path.length <= maxPath &&
     modelFile.test(path) &&
     path.toLowerCase() !== entry &&
     path.toLowerCase() !== declaration
@@ -198,33 +218,40 @@ export async function buildReactProject(
   const files: Record<string, string> = Object.create(null);
   const paths = new Set<string>();
   let size = 0;
-  if (!slugPattern.test(slug) || generated.length > 24) {
-    throw new WorkbenchError(502, "模型返回的项目名称或文件数量无效，请重试。");
-  }
-  for (const [path, value] of generated) {
+  if (!slugPattern.test(slug))
+    throw new OutputError("项目 slug 格式无效，请使用小写英文短名。");
+  if (/\n/.test(title)) throw new OutputError("项目标题必须为单行。");
+  if (generated.length > maxFiles)
+    throw new OutputError(`项目超过 ${maxFiles} 个文件，请精简。`);
+  for (const [index, [path, value]] of generated.entries()) {
     const bytes = Buffer.byteLength(value);
     size += bytes;
-    if (
-      !allowedFile(path) ||
-      paths.has(path.toLowerCase()) ||
-      !value.trim() ||
-      value.includes("\0") ||
-      bytes > 65_536 ||
-      size > 228_000
-    ) {
-      throw new WorkbenchError(
-        502,
-        "模型返回了无效、重复或过大的项目文件，请重试。",
+    const key = path.toLowerCase();
+    let problem;
+    if (key === entry || key === declaration)
+      problem = "包含平台预留文件，请移除";
+    else if (!allowedFile(path)) problem = "文件路径或扩展名无效";
+    else if (paths.has(key)) problem = "文件路径重复（忽略大小写）";
+    else if (!value.trim()) problem = "文件内容为空";
+    else if (value.includes("\0")) problem = "文件包含空字符";
+    else if (bytes > maxBytes) problem = `单文件超过 ${maxBytes} 字节`;
+    else if (size > maxTotal) problem = `项目总大小超过 ${maxTotal} 字节`;
+    if (problem) {
+      const masked =
+        key === entry || key === declaration || key === "src/app.tsx"
+          ? key
+          : "sha256:" +
+            createHash("sha256").update(path).digest("hex").slice(0, 12);
+      throw new OutputError(
+        `第 ${index + 1} 个项目文件校验失败，${problem}。`,
+        { file: index + 1, path: masked, bytes, total: size },
       );
     }
-    paths.add(path.toLowerCase());
+    paths.add(key);
     files[path] = value.replace(/\r\n?/g, "\n").trim() + "\n";
   }
   if (!files["src/App.tsx"]) {
-    throw new WorkbenchError(
-      502,
-      "模型没有返回 React 入口组件 src/App.tsx，请重试。",
-    );
+    throw new OutputError("模型没有返回 React 入口组件 src/App.tsx，请重试。");
   }
   Object.assign(files, {
     [entry]: entrySource,
@@ -270,11 +297,29 @@ export async function buildReactProject(
       /<\/style/i.test(css) ||
       Buffer.byteLength(js + css) > 1_000_000
     ) {
-      throw new Error("Unsupported build output");
+      throw new OutputError("构建产物为空、过大或样式无效，请精简项目。");
     }
     assets = { js, css };
-  } catch {
-    throw new WorkbenchError(502, "React 项目构建失败，请重试或缩小需求。");
+  } catch (error) {
+    if (error instanceof OutputError) throw error;
+    if (
+      !(error instanceof Error) ||
+      !("errors" in error) ||
+      !Array.isArray(error.errors) ||
+      !error.errors.length
+    )
+      throw error;
+    const issue = error.errors[0];
+    const path = issue.location?.file?.replace(/^project:/, "");
+    const file = generated.findIndex(([name]) => name === path) + 1;
+    const reason =
+      issue.text === "Only project files and React may be imported"
+        ? "引用了不存在的文件或不支持的依赖"
+        : "请检查组件语法、导出和导入";
+    throw new OutputError(`React 项目构建失败，${reason}。`, {
+      file: file || undefined,
+      line: issue.location?.line,
+    });
   }
   const source: ReactSource = { title, slug, summary, files };
   const document = appDocument(

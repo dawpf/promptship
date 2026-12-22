@@ -10,8 +10,15 @@ import {
   Smartphone,
   Upload,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffectEvent,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { LoadingLabel, LoadingSpinner } from "./loading-indicator";
+import { api, MissingProject, UnconfirmedResponse } from "./api";
 import { ProjectPicker } from "./project-picker";
 import type { Project, ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
@@ -28,44 +35,6 @@ const examples = [
   ],
 ];
 const projectKey = "promptship:last-project";
-
-class UnconfirmedResponse extends Error {
-  constructor() {
-    super("服务暂时无法响应，请重试。");
-  }
-}
-
-async function api<T>(
-  path: string,
-  method = "GET",
-  value?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const response = await fetch("/promptship" + path, {
-    method,
-    signal,
-    cache: "no-store",
-    ...(value === undefined
-      ? {}
-      : {
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(value),
-        }),
-  }).catch(() => {
-    throw new UnconfirmedResponse();
-  });
-  if (!response.headers.get("content-type")?.includes("application/json")) {
-    throw new UnconfirmedResponse();
-  }
-  const body = await response.json().catch(() => {
-    throw new UnconfirmedResponse();
-  });
-  if (!response.ok)
-    throw new Error(
-      typeof body?.error === "string" ? body.error : "操作失败，请重试。",
-    );
-  return body as T;
-}
 
 async function recoverGeneration(projectId: string, generationId: string) {
   const deadline = Date.now() + 125_000;
@@ -91,16 +60,10 @@ async function recoverGeneration(projectId: string, generationId: string) {
   throw new Error("暂时无法确认生成状态，请重新打开此项目查看。");
 }
 
-function updateProjectList(
-  list: ProjectListItem[],
-  { id, title }: ProjectListItem,
-) {
-  return [{ id, title }, ...list.filter((item) => item.id !== id)];
-}
-
-function rememberProject(id?: string) {
+function rememberProject(id?: string | null) {
   try {
-    if (id) localStorage.setItem(projectKey, id);
+    if (id === null) localStorage.removeItem(projectKey);
+    else if (id) localStorage.setItem(projectKey, id);
     else return localStorage.getItem(projectKey);
   } catch {
     // The workbench can still restore the latest server-side project.
@@ -111,7 +74,8 @@ function rememberProject(id?: string) {
 type View = "draft" | "versions" | "live";
 
 export function Workbench() {
-  const [projects, setProjects] = useState<ProjectListItem[]>([]);
+  const [removed, setRemoved] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [project, setProject] = useState<Project | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [view, setView] = useState<View>("draft");
@@ -154,17 +118,26 @@ export function Workbench() {
     let current = true;
     async function restore() {
       try {
-        const list = await api<ProjectListItem[]>("/api/projects");
-        if (!current) return;
-        setProjects(list);
-        const last = rememberProject();
-        const id = list.find((item) => item.id === last)?.id ?? list[0]?.id;
-        if (!id) return;
-        const recovered = await api<Project>("/api/projects/" + id);
+        const last = removed ? null : rememberProject();
+        let recovered: Project | undefined;
+        if (last && /^[0-9a-f-]{36}$/.test(last)) {
+          try {
+            recovered = await api<Project>(
+              "/api/projects/" + encodeURIComponent(last),
+            );
+          } catch (error) {
+            if (!(error instanceof MissingProject)) throw error;
+          }
+        }
+        if (!recovered) {
+          const [first] = await api<ProjectListItem[]>("/api/projects");
+          if (first)
+            recovered = await api<Project>("/api/projects/" + first.id);
+        }
         if (current) {
-          setProject(recovered);
-          setProjects((items) => updateProjectList(items, recovered));
-          setSelected(recovered.versions[0]?.number ?? null);
+          rememberProject(recovered?.id ?? null);
+          setProject(recovered ?? null);
+          setSelected(recovered?.versions[0]?.number ?? null);
         }
       } catch (error) {
         if (current)
@@ -177,7 +150,7 @@ export function Workbench() {
     return () => {
       current = false;
     };
-  }, []);
+  }, [removed]);
 
   const historyLength = project?.generations.length;
   useEffect(() => {
@@ -242,7 +215,6 @@ export function Workbench() {
         const latest = await api<Project>("/api/projects/" + activeProject);
         if (!current || busy.current) return;
         setProject(latest);
-        setProjects((items) => updateProjectList(items, latest));
         if (
           generating &&
           !latest.generations.some(
@@ -264,9 +236,9 @@ export function Workbench() {
   }, [activeProject, building, generating, locked]);
 
   function showProject(item: Project, pick?: number | null) {
+    setNotice("");
     setProject(item);
     setSelected(pick === undefined ? (item.versions[0]?.number ?? null) : pick);
-    setProjects((list) => updateProjectList(list, item));
     rememberProject(item.id);
   }
 
@@ -277,17 +249,59 @@ export function Workbench() {
   ) {
     if (busy.current) return;
     busy.current = true;
+    let restoring = false;
     setOperation(kind);
     onError("");
     try {
       await task();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "操作失败，请重试。");
+      if (
+        error instanceof MissingProject &&
+        activeProject &&
+        kind !== "opening"
+      ) {
+        restoring = true;
+        projectRemoved(activeProject, true);
+      } else
+        onError(error instanceof Error ? error.message : "操作失败，请重试。");
     } finally {
-      setOperation(null);
+      if (!restoring) setOperation(null);
       busy.current = false;
     }
   }
+
+  function projectRemoved(id: string, remote = false) {
+    if (id !== activeProject) return;
+    dialog.current?.close();
+    apkDialog.current?.close();
+    setOperation("opening");
+    rememberProject(null);
+    setProject(null);
+    setView("draft");
+    setPrompt("");
+    setTitleDraft(null);
+    setSelected(null);
+    setError("");
+    setNotice(remote ? "当前项目已在其他页面删除。" : "项目已永久删除。");
+    setRemoved(id);
+  }
+  const handleRemoteDelete = useEffectEvent((id: string) =>
+    projectRemoved(id, true),
+  );
+
+  const deletionChannel = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (!("BroadcastChannel" in window)) return;
+    const channel = new BroadcastChannel("promptship:deleted");
+    deletionChannel.current = channel;
+    channel.onmessage = ({ data }) => {
+      if (typeof data === "string") handleRemoteDelete(data);
+    };
+    return () => {
+      channel.close();
+      deletionChannel.current = null;
+    };
+  }, []);
 
   function openProject(id?: string) {
     void run(id ? "opening" : "creating", async () => {
@@ -430,13 +444,24 @@ export function Workbench() {
           <h1>PromptShip</h1>
         </div>
         <div className={styles.row}>
-          {projects.length > 0 && (
+          {project && (
             <ProjectPicker
-              projects={projects}
-              selected={project?.id}
+              active={project}
+              key={project.id}
               disabled={locked}
               loading={opening}
               onSelect={openProject}
+              onRenamed={(item) => {
+                if (item.id === project.id) {
+                  setProject(item);
+                  setTitleDraft(null);
+                }
+              }}
+              onDeleted={(id) => {
+                deletionChannel.current?.postMessage(id);
+                if (id === project.id) projectRemoved(id);
+                else setNotice("项目已永久删除。");
+              }}
             />
           )}
           <button
@@ -453,6 +478,14 @@ export function Workbench() {
         </div>
       </header>
 
+      {notice && (
+        <div role="status" className={styles.notice}>
+          {notice}
+          <button className={styles.tab} onClick={() => setNotice("")}>
+            知道了
+          </button>
+        </div>
+      )}
       <div className={styles.projectBar}>
         <div className={styles.projectHeading}>
           {titleDraft !== null ? (

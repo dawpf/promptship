@@ -1,6 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,10 +125,46 @@ async function build(job) {
   }
 }
 
+// Clean only files produced by the deleted builds, including abandoned leases.
+async function cleanDeletedBuilds() {
+  const { rows } = await pool.query(
+    "SELECT build_id FROM apk_cleanup WHERE retry_at<=now() ORDER BY retry_at LIMIT 20",
+  );
+  if (!rows.length) return;
+  let names;
+  for (const { build_id: id } of rows) {
+    try {
+      names ??= await readdir(artifacts);
+      for (const name of names) {
+        if (
+          name.startsWith(id + "-") &&
+          /^[a-f0-9-]{36}\.apk(?:\.tmp)?$/.test(name.slice(id.length + 1))
+        )
+          await rm(join(artifacts, name), { force: true });
+      }
+      await pool.query("DELETE FROM apk_cleanup WHERE build_id=$1", [id]);
+    } catch (error) {
+      console.error("PromptShip APK cleanup failed", id, error.code);
+      await pool.query(
+        "UPDATE apk_cleanup SET retry_at=now()+interval '1 minute' WHERE build_id=$1",
+        [id],
+      );
+    }
+  }
+}
+
 try {
   await mkdir(artifacts, { recursive: true });
   console.log("PromptShip APK worker is ready.");
+  let nextPrune = 0;
   while (!stopping) {
+    if (Date.now() >= nextPrune) {
+      await pool.query(
+        "DELETE FROM model_calls WHERE called_at < now() - interval '24 hours'",
+      );
+      nextPrune = Date.now() + 60_000;
+    }
+    await cleanDeletedBuilds();
     const job = await claim();
     if (job) await build(job);
     else await delay(1_500);
