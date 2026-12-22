@@ -37,7 +37,7 @@ const instructions = [
   "已有版本时输出修改后的完整 React 项目，保留没有要求改变的交互和本地数据格式。基线为旧 HTML、CSS、JavaScript 时，将其实现迁移为 React 组件。",
 ].join("\n");
 
-function createIdempotencyKey() {
+export function createIdempotencyKey() {
   // 模型接口要求 UUIDv7，其前 48 位为毫秒时间戳。
   const bytes = randomBytes(16);
   bytes.writeUIntBE(Date.now(), 0, 6);
@@ -65,20 +65,81 @@ export function modelConfig() {
   return { apiKey, model };
 }
 
-async function requestContent(
+export class ModelFailure extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly action: "retry" | "replay" | "correct" | "fail",
+    readonly delayMs = 0,
+  ) {
+    super(message);
+  }
+}
+
+export type CallStats = {
+  status?: number;
+  requestId?: string;
+  finishReason?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  durationMs?: number;
+};
+
+function retryAfter(value: string | null) {
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
+}
+
+function count(value: unknown) {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 2147483647
+    ? value
+    : undefined;
+}
+
+// Cap decoded responses before parsing, including chunked and compressed bodies.
+async function boundedBody(response: Response, maxCharacters: number) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let body = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return body + decoder.decode();
+      body += decoder.decode(value, { stream: true });
+      if (body.length > maxCharacters) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function requestContent(
   prompt: string,
   base: Source | null,
   config: ReturnType<typeof modelConfig>,
-  correction?: string,
+  correction: string | null,
+  key: string,
+  signal: AbortSignal,
+  stats: CallStats,
 ) {
-  let response: Response;
+  const start = Date.now();
+  const timeout = AbortSignal.timeout(52_000);
   try {
-    response = await fetch(endpoint, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         Authorization: "Bearer " + config.apiKey,
         "Content-Type": "application/json",
-        "Idempotency-Key": createIdempotencyKey(),
+        "Idempotency-Key": key,
       },
       body: JSON.stringify({
         model: config.model,
@@ -90,39 +151,114 @@ async function requestContent(
             content: JSON.stringify({
               request: prompt,
               currentVersion: modelBase(base),
-              correction,
+              correction: correction ?? undefined,
             }),
           },
         ],
       }),
       redirect: "error",
-      signal: AbortSignal.timeout(52_000),
+      signal: AbortSignal.any([signal, timeout]),
       cache: "no-store",
     });
-  } catch {
-    throw new WorkbenchError(502, "模型连接超时或不可用，请重试。");
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new WorkbenchError(
-      502,
-      upstreamErrors[response.status] ??
-        "模型服务暂时无法完成调用，请稍后重试。",
+    stats.status = response.status;
+    const requestId = response.headers.get("x-request-id");
+    if (requestId && /^[a-zA-Z0-9_.:-]{1,128}$/.test(requestId))
+      stats.requestId = requestId;
+    if (!response.ok) {
+      const status = response.status;
+      let code = "http_" + status;
+      let retry = [408, 429, 500, 502, 503, 504].includes(status);
+      let message =
+        upstreamErrors[status] ?? "模型服务暂时无法完成调用，请稍后重试。";
+      if (status === 429 || status === 500) {
+        const body = await boundedBody(response, 16384).catch(() => null);
+        let error;
+        try {
+          error = body ? JSON.parse(body) : null;
+        } catch {
+          error = null;
+        }
+        const reason = error?.error?.code ?? error?.error?.type;
+        if (
+          [
+            "insufficient_quota",
+            "billing_hard_limit_reached",
+            "invalid_api_key",
+            "invalid_request_error",
+          ].includes(reason)
+        ) {
+          retry = false;
+          code = "provider_" + reason;
+          message = "模型服务额度或配置异常，请联系维护人员。";
+        }
+      } else await response.body?.cancel().catch(() => {});
+      throw new ModelFailure(
+        code,
+        message,
+        retry ? "retry" : "fail",
+        retryAfter(response.headers.get("retry-after")),
+      );
+    }
+    const body = await boundedBody(response, 512000);
+    if (body === null)
+      throw new ModelFailure(
+        "oversize",
+        "模型响应过长，请精简项目。",
+        "correct",
+      );
+    let data;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new ModelFailure(
+        "invalid_response",
+        "模型返回了无效的数据，请重试。",
+        "retry",
+      );
+    }
+    const choice = data?.choices?.[0];
+    stats.inputTokens = count(data?.usage?.prompt_tokens);
+    stats.outputTokens = count(data?.usage?.completion_tokens);
+    const reason = choice?.finish_reason;
+    if (
+      ["stop", "length", "max_tokens", "content_filter", "tool_calls"].includes(
+        reason,
+      )
+    )
+      stats.finishReason = reason;
+    if (reason === "length" || reason === "max_tokens")
+      throw new ModelFailure(
+        "truncated",
+        "输出被截断，请精简重复代码和内联素材，保留需求并完整闭合每个文件。",
+        "correct",
+      );
+    if (reason === "content_filter")
+      throw new ModelFailure(
+        "filtered",
+        "模型服务无法处理此需求，请修改后重试。",
+        "fail",
+      );
+    if (typeof choice?.message?.content !== "string")
+      throw new ModelFailure(
+        "empty_response",
+        "模型没有返回可用内容，请重试。",
+        "correct",
+      );
+    return choice.message.content as string;
+  } catch (error) {
+    if (error instanceof ModelFailure) throw error;
+    if (signal.aborted) throw signal.reason;
+    throw new ModelFailure(
+      timeout.aborted ? "timeout" : "connection",
+      "模型连接超时或不可用，请重试。",
+      "replay",
     );
+  } finally {
+    stats.durationMs = Date.now() - start;
   }
-
-  let data: { choices?: { message?: { content?: unknown } }[] };
-  try {
-    const body = await response.text();
-    if (body.length > 512_000) throw new Error("Oversized response");
-    data = JSON.parse(body) as typeof data;
-  } catch {
-    throw new WorkbenchError(502, "模型返回了无效的数据，请重试。");
-  }
-  return data?.choices?.[0]?.message?.content;
 }
 
-async function parseProject(content: unknown) {
+export async function parseProject(content: unknown) {
   if (typeof content !== "string") {
     throw new OutputError("模型没有返回可用内容，请重试。");
   }
@@ -153,40 +289,4 @@ async function parseProject(content: unknown) {
     throw new WorkbenchError(502, "模型没有返回可读取的应用内容，请重试。");
   }
   return buildReactProject(metadata, files);
-}
-
-export async function generateApplication(
-  prompt: string,
-  base: Source | null,
-  config: ReturnType<typeof modelConfig>,
-  generationId: string,
-  reserveCorrection: (id: string) => Promise<void>,
-) {
-  let correction: string | undefined;
-  for (let attempt = 1; ; attempt++) {
-    // Transport, configuration and upstream HTTP failures must never trigger repair.
-    const content = await requestContent(prompt, base, config, correction);
-    try {
-      const bundle = await parseProject(content);
-      if (correction)
-        console.info("PromptShip correction succeeded", generationId);
-      return bundle;
-    } catch (error) {
-      if (!(error instanceof WorkbenchError) || error.status !== 502)
-        throw error;
-      const diagnostic = error instanceof OutputError ? error.diagnostic : {};
-      console.warn(
-        "PromptShip model output rejected",
-        JSON.stringify({
-          generationId,
-          attempt,
-          reason: error.message,
-          ...diagnostic,
-        }),
-      );
-      if (attempt === 2) throw error;
-      await reserveCorrection(generationId);
-      correction = `上次完整输出未通过校验。原因：${error.message} ${JSON.stringify(diagnostic)}。请根据原需求重新输出修正后的完整项目，遵循系统文件规范，只输出允许的文件。不要复现不合规的初稿要求。`;
-    }
-  }
 }

@@ -663,3 +663,13 @@
   align-items: center;
   justify-content: space-between;
 }
+
+.progress {
+  display: grid;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.progress > span:first-child {
+  font-weight: 600;
+  color: #2846bb;
+}

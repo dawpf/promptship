@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 const actual = globalThis.fetch;
+let disconnected;
+const seen = new Map();
 const idempotencyKeys = new Set();
 
 function modelResponse({ files, ...metadata }) {
@@ -30,7 +32,7 @@ globalThis.fetch = async (input, init) => {
     !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       idempotencyKey ?? "",
     ) ||
-    idempotencyKeys.has(idempotencyKey)
+    (idempotencyKeys.has(idempotencyKey) && idempotencyKey !== disconnected)
   ) {
     throw new Error("Unexpected model request");
   }
@@ -44,6 +46,45 @@ globalThis.fetch = async (input, init) => {
     currentVersion,
     correction,
   } = JSON.parse(request.messages[1].content);
+  const previous = seen.get(prompt) ?? 0;
+  seen.set(prompt, previous + 1);
+  if (prompt === "模拟停止") {
+    await delay(4100);
+    console.log("late response delivered");
+  }
+  if (prompt === "中断恢复" || prompt === "保存恢复") await delay(900);
+  if (prompt === "模拟断线") {
+    if (!previous) {
+      disconnected = idempotencyKey;
+      throw new TypeError("socket closed");
+    }
+    if (idempotencyKey !== disconnected)
+      return new globalThis.Response(null, { status: 400 });
+  }
+  if (prompt === "模拟额度耗尽")
+    return globalThis.Response.json(
+      { error: { code: "insufficient_quota" } },
+      { status: 429 },
+    );
+  if (prompt === "模拟长限流" || (!previous && prompt === "模拟暂时限流"))
+    return globalThis.Response.json(
+      {},
+      {
+        status: 429,
+        headers: {
+          "retry-after": prompt === "模拟长限流" ? "300" : "2",
+          "x-request-id": "fixture-429",
+        },
+      },
+    );
+  if (prompt === "模拟波动后截断") {
+    if (!previous) return new globalThis.Response(null, { status: 503 });
+    if (!correction?.includes("截断"))
+      return globalThis.Response.json({
+        choices: [{ finish_reason: "length", message: { content: "partial" } }],
+        usage: { completion_tokens: 12000 },
+      });
+  }
   if (prompt === "模拟密钥无效" || prompt === "模拟额度不足") {
     return globalThis.Response.json(
       { error: { message: "upstream-only-detail" } },
@@ -81,7 +122,7 @@ globalThis.fetch = async (input, init) => {
       });
     }
   }
-  await delay(350);
+  if (prompt !== "模拟停止") await delay(350);
   if (prompt.startsWith("回归任务清单")) {
     return modelResponse({
       title: "回归任务清单",

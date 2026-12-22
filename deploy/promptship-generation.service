@@ -1,0 +1,26 @@
+[Unit]
+Description=PromptShip generation worker
+After=network-online.target postgresql.service
+ConditionPathExists=/opt/promptship/current/.next/generation-worker.cjs
+
+[Service]
+Type=notify
+NotifyAccess=all
+DynamicUser=yes
+WorkingDirectory=/opt/promptship/current
+ExecStart=/usr/local/bin/node .next/generation-worker.cjs
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/promptship/workbench.env
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=20
+TimeoutStopSec=70
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

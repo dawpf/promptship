@@ -20,7 +20,7 @@ import {
 import { LoadingLabel, LoadingSpinner } from "./loading-indicator";
 import { api, MissingProject, UnconfirmedResponse } from "./api";
 import { ProjectPicker } from "./project-picker";
-import type { Project, ProjectListItem } from "./types";
+import type { Generation, Project, ProjectListItem } from "./types";
 import styles from "./workbench.module.css";
 
 const examples = [
@@ -37,7 +37,7 @@ const examples = [
 const projectKey = "promptship:last-project";
 
 async function recoverGeneration(projectId: string, generationId: string) {
-  const deadline = Date.now() + 125_000;
+  const deadline = Date.now() + 15_000;
   do {
     try {
       const latest = await api<Project>(
@@ -49,15 +49,53 @@ async function recoverGeneration(projectId: string, generationId: string) {
       const generation = latest.generations.find(
         ({ id }) => id === generationId,
       );
-      if (!generation)
-        throw new Error("未查到这次生成记录，请检查项目后重试。");
-      if (generation.status !== "pending") return { latest, generation };
+      if (generation) return { latest, generation };
     } catch (error) {
       if (!(error instanceof UnconfirmedResponse)) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   } while (Date.now() < deadline);
   throw new Error("暂时无法确认生成状态，请重新打开此项目查看。");
+}
+
+const stages = {
+  queued: "等待生成",
+  requesting: "正在生成代码",
+  waiting: "准备自动重试",
+  correcting: "正在自动纠错",
+  building: "正在校验和构建",
+  saving: "正在保存版本",
+};
+function Progress({ job }: { job: Generation }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(
+    0,
+    Math.floor((now - Date.parse(job.startedAt)) / 1000),
+  );
+  const wait = job.retryAt
+    ? Math.ceil((Date.parse(job.retryAt) - now) / 1000)
+    : 0;
+  return (
+    <span className={styles.progress}>
+      <span className={styles.loadingStatus} role="status">
+        <LoadingSpinner />
+        {job.phase === "waiting" && job.detail
+          ? job.detail
+          : job.phase
+            ? stages[job.phase]
+            : "正在生成应用"}
+      </span>
+      <span>
+        {job.attempts > 0 && `第 ${job.attempts}/3 次 · `}已用 {elapsed} 秒
+        {wait > 0 && ` · ${wait} 秒后重试`}
+      </span>
+      <span>可切换项目或关闭页面，稍后回来查看。</span>
+    </span>
+  );
 }
 
 function rememberProject(id?: string | null) {
@@ -86,6 +124,7 @@ export function Workbench() {
     | "opening"
     | "creating"
     | "generating"
+    | "stopping"
     | "recovering"
     | "renaming"
     | "publishing"
@@ -169,9 +208,11 @@ export function Workbench() {
   const apkBuild = project?.builds.find((build) => build.version === apkTarget);
   const building =
     apkBuild?.status === "queued" || apkBuild?.status === "building";
-  const generating = project?.generations.some(
+  const pending = project?.generations.find(
     (generation) => generation.status === "pending",
   );
+  const generating = pending?.id;
+  const [disconnected, setDisconnected] = useState(false);
   const opening = operation === "opening";
   const creating = operation === "creating";
   const recovering = operation === "recovering";
@@ -188,7 +229,12 @@ export function Workbench() {
       ? "正在加载项目"
       : null;
   const workspaceStatus =
-    projectStatus ?? (generationBusy ? generationStatus : null);
+    projectStatus ??
+    (pending?.phase
+      ? stages[pending.phase]
+      : generationBusy
+        ? generationStatus
+        : null);
   const showingContent = view === "versions" || !!online || !!draft;
   const renaming = operation === "renaming";
   const publishing = operation === "publishing";
@@ -212,19 +258,21 @@ export function Workbench() {
       if (reading || busy.current) return;
       reading = true;
       try {
-        const latest = await api<Project>("/api/projects/" + activeProject);
+        const latest = await api<Project>(
+          "/api/projects/" + activeProject,
+          "GET",
+          undefined,
+          AbortSignal.timeout(8000),
+        );
         if (!current || busy.current) return;
+        setDisconnected(false);
         setProject(latest);
-        if (
-          generating &&
-          !latest.generations.some(
-            (generation) => generation.status === "pending",
-          )
-        ) {
-          setSelected(latest.versions[0]?.number ?? null);
-        }
-      } catch {
-        // Keep the current version available while the API recovers.
+        const done = latest.generations.find((item) => item.id === generating);
+        if (done?.status === "succeeded") setSelected(done.version);
+      } catch (error) {
+        if (!current || busy.current) return;
+        if (error instanceof MissingProject) handleRemoteDelete(activeProject);
+        else setDisconnected(true);
       } finally {
         reading = false;
       }
@@ -237,6 +285,7 @@ export function Workbench() {
 
   function showProject(item: Project, pick?: number | null) {
     setNotice("");
+    setDisconnected(false);
     setProject(item);
     setSelected(pick === undefined ? (item.versions[0]?.number ?? null) : pick);
     rememberProject(item.id);
@@ -342,11 +391,21 @@ export function Workbench() {
     );
   }
 
-  function generate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (locked || generating || !prompt.trim()) return;
+  function stop() {
+    if (!pending || !activeProject) return;
+    void run("stopping", async () => {
+      const latest = await api<Project>(
+        "/api/projects/" + activeProject + "/generate",
+        "DELETE",
+        { generationId: pending.id },
+        AbortSignal.timeout(10000),
+      );
+      showProject(latest, selected);
+    });
+  }
+  function generate(request = prompt.trim(), baseVersion = selected) {
+    if (locked || generating || !request) return;
     void run("generating", async () => {
-      const request = prompt.trim();
       const generationId = crypto.randomUUID();
       setView("draft");
       setSent(request);
@@ -361,11 +420,16 @@ export function Workbench() {
           "POST",
           {
             prompt: request,
-            baseVersion: selected,
+            baseVersion,
             generationId,
           },
+          AbortSignal.timeout(12000),
         );
-        showProject(next);
+        showProject(
+          next,
+          next.generations.find((g) => g.id === generationId)?.version ??
+            baseVersion,
+        );
         setPrompt("");
       } catch (error) {
         if (target && error instanceof UnconfirmedResponse) {
@@ -374,15 +438,9 @@ export function Workbench() {
             target.id,
             generationId,
           );
-          if (generation.status === "succeeded") {
-            showProject(latest, generation.version);
-            setPrompt("");
-            return;
-          }
-          showProject(latest, selected);
-          throw new Error(generation.detail ?? "生成失败，请重试。", {
-            cause: error,
-          });
+          showProject(latest, generation.version ?? baseVersion);
+          setPrompt("");
+          return;
         }
         if (target) {
           try {
@@ -635,14 +693,27 @@ export function Workbench() {
                       }
                     >
                       {generation.status === "pending" ? (
-                        <span className={styles.loadingStatus}>
-                          <LoadingSpinner />
-                          正在生成应用
-                        </span>
+                        <Progress job={generation} />
                       ) : (
                         generation.detail
                       )}
                     </p>
+                    {generation === project.generations.at(-1) &&
+                      (generation.status === "failed" ||
+                        generation.status === "cancelled") && (
+                        <button
+                          type="button"
+                          disabled={locked || !!prompt.trim()}
+                          className={styles.chip}
+                          onClick={() =>
+                            generate(generation.prompt, generation.baseVersion)
+                          }
+                        >
+                          重新生成
+                          {generation.baseVersion &&
+                            `（基于 V${generation.baseVersion}）`}
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -662,7 +733,13 @@ export function Workbench() {
               </p>
             )}
           </div>
-          <form className={styles.composer} onSubmit={generate}>
+          <form
+            className={styles.composer}
+            onSubmit={(event) => {
+              event.preventDefault();
+              generate();
+            }}
+          >
             {!draft && (
               <div className={styles.row}>
                 {examples.map(([name, value]) => (
@@ -704,16 +781,39 @@ export function Workbench() {
                   {error}
                 </p>
               )}
-              <button
-                type="submit"
-                className={styles.button + " " + styles.primary}
-                disabled={locked || generationBusy || !prompt.trim()}
-                aria-busy={generationBusy || undefined}
-              >
-                <LoadingLabel active={generationBusy} pending="生成中">
-                  发送 <ArrowUp size={15} aria-hidden="true" />
-                </LoadingLabel>
-              </button>
+              {pending ? (
+                <>
+                  {disconnected && (
+                    <span role="status" className={styles.muted}>
+                      连接中断，正在恢复任务状态…
+                    </span>
+                  )}
+                  <button
+                    className={styles.button}
+                    type="button"
+                    disabled={locked}
+                    onClick={stop}
+                  >
+                    <LoadingLabel
+                      active={operation === "stopping"}
+                      pending="停止中"
+                    >
+                      停止生成
+                    </LoadingLabel>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="submit"
+                  className={styles.button + " " + styles.primary}
+                  disabled={locked || generationBusy || !prompt.trim()}
+                  aria-busy={generationBusy || undefined}
+                >
+                  <LoadingLabel active={generationBusy} pending="生成中">
+                    发送 <ArrowUp size={15} aria-hidden="true" />
+                  </LoadingLabel>
+                </button>
+              )}
             </div>
           </form>
         </section>

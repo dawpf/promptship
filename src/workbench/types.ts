@@ -9,7 +9,19 @@ export type Version = {
 export type Generation = {
   id: string;
   prompt: string;
-  status: "pending" | "succeeded" | "failed";
+  status: "pending" | "succeeded" | "failed" | "cancelled";
+  phase:
+    | "queued"
+    | "requesting"
+    | "waiting"
+    | "correcting"
+    | "building"
+    | "saving"
+    | null;
+  attempts: number;
+  startedAt: string;
+  retryAt: string | null;
+  baseVersion: number | null;
   version: number | null;
   detail: string | null;
 };

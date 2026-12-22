@@ -69,7 +69,19 @@ switch_to() {
   mv -Tf -- "$switch_dir/current" "$current"
 }
 
-if [[ $previous == "$release" ]] && healthy; then
+worker=promptship-generation.service
+worker_ready() {
+  [[ ! -f $current/.next/generation-worker.cjs ]] || systemctl is-active --quiet "$worker"
+}
+restart_worker() {
+  if [[ -f $current/.next/generation-worker.cjs ]]; then
+    systemctl restart "$worker" && worker_ready
+  elif systemctl is-active --quiet "$worker"; then
+    systemctl stop "$worker"
+  fi
+}
+
+if [[ $previous == "$release" ]] && healthy && worker_ready; then
   echo "PromptShip $revision is already healthy."
   exit 0
 fi
@@ -82,7 +94,7 @@ fi
 switch_dir=$(mktemp -d "$base/.switch-XXXXXXXX")
 switch_to "$release"
 
-if systemctl restart "$service" && wait_for_health; then
+if restart_worker && systemctl restart "$service" && wait_for_health && worker_ready; then
   echo "PromptShip $revision is healthy."
   exit 0
 fi
@@ -91,11 +103,13 @@ echo "PromptShip $revision failed to start or become healthy." >&2
 journalctl -u "$service" -n 20 --no-pager >&2 || true
 if [[ -n $previous && $previous != "$release" ]]; then
   switch_to "$previous"
+  restart_worker
   systemctl restart "$service"
   wait_for_health
   echo "Restored $previous." >&2
 elif [[ -z $previous ]]; then
   systemctl stop "$service"
+  if systemctl is-active --quiet "$worker"; then systemctl stop "$worker"; fi
   rm -- "$current"
 fi
 exit 1
