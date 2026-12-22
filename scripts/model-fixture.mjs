@@ -1,15 +1,15 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
 
 const actual = globalThis.fetch;
 const idempotencyKeys = new Set();
 
-function modelResponse({ html, css, js, ...metadata }) {
+function modelResponse({ files, ...metadata }) {
   const sections = [
     ["json", JSON.stringify(metadata)],
-    ["html", html],
-    ["css", css],
-    ["javascript", js],
+    ...Object.entries(files).map(([path, body]) => [
+      path.split(".").at(-1) + " " + path,
+      body,
+    ]),
   ];
   const content = sections
     .map(([language, body]) =>
@@ -54,80 +54,88 @@ globalThis.fetch = async (input, init) => {
     });
   }
   await delay(350);
-  if (request.model === "promptship-travel-budget-fixture") {
-    return modelResponse(travelBudgetFixture());
-  }
   if (prompt.startsWith("回归任务清单")) {
     return modelResponse({
       title: "回归任务清单",
       slug: "regression-checklist",
       summary: "勾选和恢复任务",
-      html: '<form id="add-form"><label for="task-input">任务</label><input id="task-input" required><button>添加</button></form><ul id="task-list"></ul><p id="hidden-part" hidden>仅在需要时显示</p>',
-      css: "body{font:16px system-ui}",
-      js: `
-        const key = "regression-checklist";
-        const storage = window.promptshipStorage;
-        const tasks = storage.get(key, []);
-        const form = document.getElementById("add-form");
-        const input = document.getElementById("task-input");
-        const list = document.getElementById("task-list");
-        function render() {
-          list.replaceChildren();
-          for (const task of tasks) {
-            const item = document.createElement("li");
-            const label = document.createElement("label");
-            const box = document.createElement("input");
-            box.type = "checkbox";
-            box.checked = task.done;
-            box.addEventListener("change", () => {
-              task.done = box.checked;
-              storage.set(key, tasks);
-            });
-            label.append(box, task.text);
-            item.append(label);
-            list.append(item);
+      files: {
+        "src/App.tsx": `
+          import { useState } from "react";
+          import "./styles/app.css";
+          const key = "regression-checklist";
+          type Task = { text: string; done: boolean };
+          export default function App() {
+            const [tasks, setTasks] = useState<Task[]>(() => window.promptshipStorage.get(key, []));
+            function save(next: Task[]) {
+              setTasks(next);
+              window.promptshipStorage.set(key, next);
+            }
+            return <main>
+              <form id="add-form" onSubmit={(event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const text = String(new FormData(form).get("task")).trim();
+                if (text) save([...tasks, {text, done: false}]);
+                form.reset();
+              }}>
+                <label htmlFor="task-input">任务</label>
+                <input name="task" id="task-input" required />
+                <button>添加</button>
+              </form>
+              <ul id="task-list" data-ready="true">{tasks.map((task, index) =>
+                <li key={index}><label><input type="checkbox" checked={task.done}
+                  onChange={(event) => {
+                    const done = event.target.checked;
+                    save(tasks.map((item, i) => i === index ? {...item, done} : item));
+                  }} />{task.text}</label></li>
+              )}</ul>
+              <p id="hidden-part" hidden>仅在需要时显示</p>
+            </main>;
           }
-        }
-        form.addEventListener("submit", (event) => {
-          event.preventDefault();
-          tasks.push({ text: input.value, done: false });
-          storage.set(key, tasks);
-          form.reset();
-          render();
-        });
-        render();
-        list.dataset.ready = "true";
-      `,
+        `,
+        "src/styles/app.css": "body{font:16px system-ui}",
+      },
     });
   }
   const revision = currentVersion ? 2 : 1;
   const slug = (prompt.match(/test-[a-f0-9]{10}/) || [
     currentVersion?.slug ?? "test-app",
   ])[0];
-  const title = prompt.includes("计分板")
-    ? "PromptShip 计分板"
-    : "PromptShip 测试预算器";
-  const source = {
+  const title = "PromptShip 测试预算器";
+  const app =
+    prompt === "故障"
+      ? 'import "./missing-module"; export default function App() { return <p>无效</p>; }'
+      : `
+      import { useState } from "react";
+      import { Revision } from "./components/Revision";
+      import "./styles/app.css";
+      export default function App() {
+        const [amount, setAmount] = useState(200);
+        const [spent, setSpent] = useState(() => window.promptshipStorage.get("spent", 0));
+        return <main><h1>${title}</h1><Revision />
+          <label htmlFor="amount">支出</label><input id="amount" type="number" value={amount}
+            onChange={event => setAmount(Number(event.target.value))} />
+          <button id="save" onClick={() => {
+            const next = spent + amount;
+            setSpent(next);
+            window.promptshipStorage.set("spent", next);
+          }}>添加</button><output id="balance">{1000 - spent}</output>
+        </main>;
+      }
+    `;
+  return modelResponse({
     title,
     slug,
     summary: "测试版本 " + revision,
-    html:
-      "<main><h1>" +
-      title +
-      '</h1><p id="revision">版本 ' +
-      revision +
-      '</p><label for="amount">支出</label><input id="amount" type="number" value="200"><button id="save" type="button">添加</button><output id="balance">1000</output></main>',
-    css: "body{font:16px system-ui;background:#f1f5ee;margin:1rem} input{margin:.4rem} button{margin:.4rem}",
-    js: prompt.includes("故障")
-      ? "let = ;"
-      : [
-          'const balance=document.getElementById("balance");',
-          'let total=window.promptshipStorage.get("spent",0);',
-          "const render=()=>{balance.textContent=String(1000-total)};",
-          'document.getElementById("save").addEventListener("click",()=>{',
-          'total+=Number(document.getElementById("amount").value);',
-          'window.promptshipStorage.set("spent",total);render();});render();',
-        ].join(""),
-  };
-  return modelResponse(source);
+    files: {
+      "src/App.tsx": app,
+      "src/components/Revision.tsx":
+        'export function Revision() { return <p id="revision">版本 ' +
+        revision +
+        "</p>; }",
+      "src/styles/app.css":
+        "body{font:16px system-ui;background:#f1f5ee;margin:1rem}",
+    },
+  });
 };

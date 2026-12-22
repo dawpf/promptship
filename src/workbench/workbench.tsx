@@ -189,6 +189,9 @@ export function Workbench() {
     (version) => version.number === selected,
   );
   const online = view === "live" && project?.publishedVersion;
+  const sourceVersion = online
+    ? project?.versions.find((version) => version.number === online)
+    : draft;
   const apkVersion = online || draft?.number;
   const apkBuild = project?.builds.find((build) => build.version === apkTarget);
   const building =
@@ -536,6 +539,16 @@ export function Workbench() {
           </div>
         </div>
         <div className={styles.row}>
+          {sourceVersion?.hasSource && project && (
+            <a
+              className={styles.button}
+              href={`/promptship/api/projects/${project.id}/versions/${sourceVersion.number}/source`}
+              download
+            >
+              <Download size={16} aria-hidden="true" /> 下载源码 V
+              {sourceVersion.number}
+            </a>
+          )}
           <button
             type="button"
             className={styles.button}

@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { safeText } from "./bundle";
+import { safeText, storageBootstrap } from "./bundle";
+import {
+  appDocument,
+  integrity,
+  reactPolicy,
+  type ReactAssets,
+} from "./react-project";
 
 export const publicIdPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -77,6 +83,71 @@ export function renderDocument(document: string) {
     headers: htmlHeaders(
       "sandbox allow-scripts allow-forms; " + frameAncestors(),
     ),
+  });
+}
+
+const externalProgram = storageBootstrap(`
+    const script = document.createElement("script");
+    script.crossOrigin = "anonymous";
+    script.integrity = boot.dataset.integrity;
+    script.src = boot.dataset.src;
+    document.body.append(script);`);
+
+export function renderReactDocument(
+  title: string,
+  assets: ReactAssets,
+  base: URL,
+) {
+  const scriptHash = integrity(assets.js);
+  const scriptUrl = new URL("application.js", base).href;
+  const cssUrl = assets.css ? new URL("application.css", base).href : null;
+  const css = cssUrl
+    ? '<link rel="stylesheet" crossorigin="anonymous" href="' +
+      safeText(cssUrl) +
+      '" integrity="' +
+      integrity(assets.css) +
+      '">'
+    : "";
+  const policy = reactPolicy(
+    [integrity(externalProgram), scriptHash],
+    cssUrl ?? undefined,
+  );
+  return renderDocument(
+    appDocument(
+      title,
+      '<meta http-equiv="Content-Security-Policy" content="' +
+        policy +
+        '">' +
+        css,
+      '<script data-src="' +
+        safeText(scriptUrl) +
+        '" data-integrity="' +
+        scriptHash +
+        '">' +
+        externalProgram +
+        "</script>",
+    ),
+  );
+}
+
+export function assetKind(name: string | undefined) {
+  if (name === "application.js") return "js";
+  if (name === "application.css") return "css";
+  return null;
+}
+
+export function renderAsset(value: string | null, kind: keyof ReactAssets) {
+  if (!value) return new Response(null, { status: 404 });
+  return new Response(value, {
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "public, max-age=31536000, immutable",
+      "Content-Type":
+        kind === "js"
+          ? "text/javascript; charset=utf-8"
+          : "text/css; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 }
 

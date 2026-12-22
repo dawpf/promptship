@@ -10,6 +10,11 @@ import type {
 import { buildBundle, documentFormat, type Source } from "./bundle";
 import { WorkbenchError } from "./http";
 import { checkPublication, previewUrl, publicationUrl } from "./hosting";
+import {
+  buildReactProject,
+  isReactSource,
+  type ReactAssets,
+} from "./react-project";
 
 let pool: Pool | undefined;
 
@@ -49,6 +54,7 @@ type VersionRow = {
   summary: string;
   preview_key: string;
   created_at: Date;
+  has_source: boolean;
 };
 
 async function ownedProject(
@@ -73,6 +79,7 @@ function makeVersion(row: VersionRow): Version {
     summary: row.summary,
     previewUrl: previewUrl(row.preview_key),
     createdAt: row.created_at.toISOString(),
+    hasSource: row.has_source,
   };
 }
 
@@ -115,7 +122,7 @@ export async function readProject(
   const project = await ownedProject(db, owner, projectId);
   const [versions, builds, generations] = await Promise.all([
     db.query<VersionRow>(
-      "SELECT number, preview_key, source->>'summary' AS summary, created_at FROM versions WHERE project_id = $1 ORDER BY number DESC",
+      "SELECT number, preview_key, source->>'summary' AS summary, created_at, web_assets IS NOT NULL AS has_source FROM versions WHERE project_id = $1 ORDER BY number DESC",
       [projectId],
     ),
     db.query<ApkBuild>(
@@ -207,7 +214,7 @@ export async function saveGeneration(
   owner: string,
   projectId: string,
   generationId: string,
-  bundle: ReturnType<typeof buildBundle>,
+  bundle: Awaited<ReturnType<typeof buildReactProject>>,
 ) {
   await transaction(async (client) => {
     const project = await ownedProject(client, owner, projectId, true);
@@ -237,7 +244,7 @@ export async function saveGeneration(
           : preferred;
     }
     await client.query(
-      "INSERT INTO versions (project_id, number, preview_key, source, document, digest) VALUES ($1, $2, $3, $4, $5, $6)",
+      "INSERT INTO versions (project_id, number, preview_key, source, document, digest, web_assets) VALUES ($1, $2, $3, $4, $5, $6, $7)",
       [
         projectId,
         version,
@@ -245,6 +252,7 @@ export async function saveGeneration(
         JSON.stringify(bundle.source),
         bundle.document,
         bundle.digest,
+        JSON.stringify(bundle.assets),
       ],
     );
     await client.query(
@@ -265,10 +273,20 @@ export async function failGeneration(generationId: string, detail: string) {
   );
 }
 
-function hostedVersion(version: { document: string; source: Source }) {
+type HostedVersion = {
+  document: string;
+  source: Source;
+  web_assets: ReactAssets | null;
+  number: number;
+};
+
+function hostedVersion(version: HostedVersion) {
   return {
+    number: version.number,
     title: version.source.title,
+    assets: version.web_assets,
     document:
+      isReactSource(version.source) ||
       version.document.split("\n", 5)[4] === documentFormat
         ? version.document
         : buildBundle(version.source).document,
@@ -276,8 +294,8 @@ function hostedVersion(version: { document: string; source: Source }) {
 }
 
 export async function getPreview(key: string) {
-  const result = await database().query<{ document: string; source: Source }>(
-    "SELECT document, source FROM versions WHERE preview_key = $1",
+  const result = await database().query<HostedVersion>(
+    "SELECT number, document, source, web_assets FROM versions WHERE preview_key = $1",
     [key],
   );
   const version = result.rows[0];
@@ -285,14 +303,54 @@ export async function getPreview(key: string) {
 }
 
 export async function getPublished(publicId: string) {
-  const result = await database().query<{ document: string; source: Source }>(
-    `SELECT versions.document, versions.source FROM projects
+  const result = await database().query<HostedVersion>(
+    `SELECT versions.number, versions.document, versions.source, versions.web_assets FROM projects
      JOIN versions ON versions.project_id = projects.id AND versions.number = projects.published_version
      WHERE projects.public_id = $1`,
     [publicId],
   );
   const version = result.rows[0];
   return version ? hostedVersion(version) : null;
+}
+
+export async function getPreviewAsset(key: string, kind: keyof ReactAssets) {
+  const result = await database().query<{ body: string | null }>(
+    "SELECT web_assets->>$2 AS body FROM versions WHERE preview_key = $1",
+    [key, kind],
+  );
+  return result.rows[0]?.body ?? null;
+}
+
+export async function getPublishedAsset(
+  publicId: string,
+  version: number,
+  kind: keyof ReactAssets,
+) {
+  const result = await database().query<{ body: string | null }>(
+    `SELECT versions.web_assets->>$3 AS body FROM versions
+     JOIN projects ON projects.id = versions.project_id
+     WHERE projects.public_id = $1 AND versions.number = $2 AND versions.assets_published`,
+    [publicId, version, kind],
+  );
+  return result.rows[0]?.body ?? null;
+}
+
+export async function getVersionSource(
+  owner: string,
+  projectId: string,
+  version: number,
+) {
+  const result = await database().query<{ source: Source }>(
+    `SELECT versions.source FROM versions
+     JOIN projects ON projects.id = versions.project_id
+     WHERE projects.id = $1 AND projects.owner_hash = $2 AND versions.number = $3`,
+    [projectId, owner, version],
+  );
+  const source = result.rows[0]?.source;
+  if (!source || !isReactSource(source)) {
+    throw new WorkbenchError(404, "这个版本没有可下载的 React 源码。");
+  }
+  return source;
 }
 
 export async function publishVersion(
@@ -320,10 +378,17 @@ export async function publishVersion(
       "应用域名或 HTTPS 尚未就绪，稍后可重新发布。",
     );
   }
-  await db.query(
-    "UPDATE projects SET published_version = $2, updated_at = now() WHERE id = $1 AND owner_hash = $3",
-    [projectId, version, owner],
-  );
+  await transaction(async (client) => {
+    await ownedProject(client, owner, projectId, true);
+    await client.query(
+      "UPDATE versions SET assets_published = true WHERE project_id = $1 AND number = $2 AND web_assets IS NOT NULL",
+      [projectId, version],
+    );
+    await client.query(
+      "UPDATE projects SET published_version = $2, updated_at = now() WHERE id = $1",
+      [projectId, version],
+    );
+  });
   return readProject(owner, projectId);
 }
 

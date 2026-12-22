@@ -3,6 +3,7 @@ export type Version = {
   summary: string;
   previewUrl: string;
   createdAt: string;
+  hasSource: boolean;
 };
 
 export type Generation = {

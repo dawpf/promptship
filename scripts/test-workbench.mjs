@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -8,7 +9,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
+import { unzipSync, strFromU8 } from "fflate";
+import pg from "pg";
 import { artifactContent, checkTaskReload } from "./test-generated.mjs";
+import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
 
 const databaseUrl = process.env.PROMPTSHIP_TEST_DATABASE_URL;
 if (!databaseUrl)
@@ -147,6 +151,7 @@ try {
   );
   const first = await parallel.find((response) => response.ok).json();
   assert.equal(first.versions[0].number, 1);
+  assert.equal(first.versions[0].hasSource, true);
   assert.equal(first.generations[0].id, generationId);
   assert.equal(
     (await request(path + "/generate", "POST", { ...v1Input, baseVersion: 1 }))
@@ -172,7 +177,55 @@ try {
     /^sandbox allow-scripts allow-forms;/,
   );
   const firstDocument = await previewDocument.text();
-  assert.match(firstDocument, /版本 1/);
+  assert.match(firstDocument, /\/assets\/application\.js/);
+  const previewJs = await fetch(previewUrl + "/assets/application.js");
+  assert.equal(previewJs.status, 200);
+  assert.equal(previewJs.headers.get("access-control-allow-origin"), "*");
+  const firstJs = await previewJs.text();
+  const archivePath = (version) => path + "/versions/" + version + "/source";
+  const zipResponse = await request(archivePath(1));
+  assert.equal(zipResponse.status, 200);
+  assert.match(zipResponse.headers.get("content-disposition"), /-v1\.zip/);
+  assert.match(zipResponse.headers.get("cache-control"), /private, no-store/);
+  const firstZip = unzipSync(new Uint8Array(await zipResponse.arrayBuffer()));
+  for (const name of [
+    "package.json",
+    "package-lock.json",
+    "index.html",
+    "src/main.tsx",
+    "src/App.tsx",
+    "src/styles/app.css",
+  ]) {
+    assert.ok(firstZip[name], "Archive includes " + name);
+  }
+  assert.match(strFromU8(firstZip["src/components/Revision.tsx"]), /版本 1/);
+  assert.equal(
+    (await request(archivePath(1), "GET", undefined, workspaceOrigin, ""))
+      .status,
+    404,
+  );
+  assert.equal((await request(archivePath(9))).status, 404);
+  const otherOwner = await request(
+    "/api/projects",
+    "POST",
+    undefined,
+    workspaceOrigin,
+    "",
+  );
+  assert.equal(otherOwner.status, 201);
+  const otherCookie = otherOwner.headers.get("set-cookie").split(";")[0];
+  assert.equal(
+    (
+      await request(
+        archivePath(1),
+        "GET",
+        undefined,
+        workspaceOrigin,
+        otherCookie,
+      )
+    ).status,
+    404,
+  );
 
   const published = await request(path + "/publish", "POST", { version: 1 });
   assert.equal(
@@ -197,7 +250,12 @@ try {
     raw.headers.get("content-security-policy"),
     /^sandbox allow-scripts allow-forms;/,
   );
-  assert.equal(await raw.text(), firstDocument);
+  const firstLiveDocument = await raw.text();
+  assert.match(firstLiveDocument, /\/assets\/1\/application\.js/);
+  assert.equal(
+    await (await fetch(live + "/assets/1/application.js")).text(),
+    firstJs,
+  );
   assert.equal((await fetch(apps + "/api/projects")).status, 404);
   assert.equal((await fetch(apps + "/p/invalid")).status, 404);
   assert.equal((await fetch(workspace + new URL(live).pathname)).status, 404);
@@ -216,7 +274,10 @@ try {
     const unchanged = await (await request(path)).json();
     assert.equal(unchanged.versions.length, 1);
     assert.equal(unchanged.publishedVersion, 1);
-    assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
+    assert.equal(
+      await (await fetch(live + "/document")).text(),
+      firstLiveDocument,
+    );
     assert.ok(
       unchanged.generations.some(
         (generation) =>
@@ -230,7 +291,10 @@ try {
     baseVersion: 1,
   });
   assert.equal(invalid.status, 502);
-  assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
+  assert.equal(
+    await (await fetch(live + "/document")).text(),
+    firstLiveDocument,
+  );
   const renamed = await request(path, "PATCH", { title: "  我的旅行预算  " });
   assert.equal(renamed.status, 200);
   const renamedProject = await renamed.json();
@@ -246,7 +310,23 @@ try {
   assert.equal(second.versions[0].number, 2);
   assert.equal(second.title, "我的旅行预算");
   assert.equal(second.publishedVersion, 1);
-  assert.equal(await (await fetch(live + "/document")).text(), firstDocument);
+  assert.equal(
+    await (await fetch(live + "/document")).text(),
+    firstLiveDocument,
+  );
+  assert.equal((await fetch(live + "/assets/2/application.js")).status, 404);
+  const secondZip = unzipSync(
+    new Uint8Array(await (await request(archivePath(2))).arrayBuffer()),
+  );
+  assert.match(strFromU8(secondZip["src/components/Revision.tsx"]), /版本 2/);
+  assert.equal(
+    strFromU8(
+      unzipSync(
+        new Uint8Array(await (await request(archivePath(1))).arrayBuffer()),
+      )["src/components/Revision.tsx"],
+    ),
+    strFromU8(firstZip["src/components/Revision.tsx"]),
+  );
   if (apkDirectory) {
     const queued = await request(path + "/apk", "POST", { version: 2 });
     assert.equal(queued.status, 202);
@@ -276,8 +356,13 @@ try {
       { encoding: "utf8" },
     );
     assert.equal(
-      embedded,
-      await (await fetch(second.versions[0].previewUrl + "/document")).text(),
+      Buffer.from(
+        /<script type="text\/plain">([^<]+)<\/script>/.exec(embedded)[1],
+        "base64",
+      ).toString(),
+      await (
+        await fetch(second.versions[0].previewUrl + "/assets/application.js")
+      ).text(),
     );
     console.log(
       "APK passed: idempotent job, authorized download, and exact V2 asset bytes.",
@@ -286,7 +371,20 @@ try {
   const updated = await request(path + "/publish", "POST", { version: 2 });
   assert.equal(updated.status, 200);
   assert.equal((await updated.json()).publishUrl, live);
-  assert.match(await (await fetch(live + "/document")).text(), /版本 2/);
+  assert.match(
+    await (await fetch(live + "/document")).text(),
+    /\/assets\/2\/application\.js/,
+  );
+  assert.equal(
+    await (await fetch(live + "/assets/2/application.js")).text(),
+    await (
+      await fetch(second.versions[0].previewUrl + "/assets/application.js")
+    ).text(),
+  );
+  assert.equal(
+    await (await fetch(live + "/assets/1/application.js")).text(),
+    firstJs,
+  );
 
   const reopen = await (await request(path)).json();
   assert.equal(
@@ -328,6 +426,9 @@ try {
     const draft = artifactContent(
       page.frameLocator('iframe[title="草稿预览 V1"]'),
     );
+    const downloadEvent = page.waitForEvent("download");
+    await page.getByRole("link", { name: "下载源码 V1" }).click();
+    assert.match((await downloadEvent).suggestedFilename(), /-v1\.zip/);
     await checkTaskReload(page, draft);
     const hiddenPart = draft.locator("#hidden-part");
     assert.equal(await hiddenPart.getAttribute("hidden"), "");
@@ -375,6 +476,38 @@ try {
       name: "复测已完成任务",
     });
     assert.equal(await original.isChecked(), false);
+
+    await page.goto(live);
+    const budget = artifactContent(page);
+    await budget.locator("#revision").waitFor();
+    assert.equal(await budget.locator("#revision").textContent(), "版本 2");
+    await budget.getByRole("button", { name: "添加" }).click();
+    assert.equal(await budget.locator("#balance").textContent(), "800");
+
+    const legacy = await (await request("/api/projects", "POST")).json();
+    const legacySource = travelBudgetFixture();
+    const legacyKey = randomUUID();
+    const db = new pg.Client({ connectionString: databaseUrl });
+    await db.connect();
+    try {
+      await db.query(
+        "INSERT INTO versions (project_id, number, preview_key, source, document, digest) VALUES ($1, 1, $2, $3, 'legacy', 'legacy')",
+        [legacy.id, legacyKey, JSON.stringify(legacySource)],
+      );
+    } finally {
+      await db.end();
+    }
+    const legacyPath = "/api/projects/" + legacy.id;
+    const legacyData = await (await request(legacyPath)).json();
+    assert.equal(legacyData.versions[0].hasSource, false);
+    assert.equal(
+      (await request(legacyPath + "/versions/1/source")).status,
+      404,
+    );
+    await page.goto(legacyData.versions[0].previewUrl);
+    await artifactContent(page)
+      .getByRole("heading", { name: legacySource.title })
+      .waitFor();
   } finally {
     await browser.close();
   }

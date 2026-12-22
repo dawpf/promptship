@@ -161,6 +161,7 @@
   cursor: pointer;
   font-size: 13px;
   font-weight: 650;
+  text-decoration: none;
 }
 .button:hover:enabled,
 .tab:hover:enabled {
