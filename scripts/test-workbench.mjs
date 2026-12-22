@@ -557,11 +557,17 @@ try {
     const audit = new pg.Client({ connectionString: databaseUrl });
     await audit.connect();
     try {
+      const {
+        rows: [owner],
+      } = await audit.query("SELECT owner_hash FROM projects WHERE id=$1", [
+        project.id,
+      ]);
       const calls = async () =>
         Number(
           (
             await audit.query(
-              "SELECT count(*) FROM model_calls WHERE called_at >= now()-interval '24 hours'",
+              "SELECT count(*) FROM model_calls WHERE owner_hash=$1 AND called_at >= now()-interval '24 hours'",
+              [owner.owner_hash],
             )
           ).rows[0].count,
         );
@@ -953,36 +959,74 @@ try {
       const allowance = 60 - (await calls());
       assert.ok(allowance > 1);
       await audit.query(
-        "INSERT INTO model_calls(called_at) SELECT now() FROM generate_series(1,$1::int)",
-        [allowance - 1],
+        "INSERT INTO model_calls(owner_hash) SELECT $1 FROM generate_series(1,$2::int)",
+        [owner.owner_hash, allowance - 1],
       );
       const limited = await (await request("/api/projects", "POST")).json();
-      const limitedPath = "/api/projects/" + limited.id;
-      assert.equal(
-        (
-          await request(limitedPath + "/generate", "POST", {
+      const sibling = await (await request("/api/projects", "POST")).json();
+      const generatePath = (id) => "/api/projects/" + id + "/generate";
+      const beforeLimit = modelRequests();
+      const race = await Promise.all(
+        [limited, sibling].map(({ id }) =>
+          request(generatePath(id), "POST", {
             prompt: "故障",
             baseVersion: null,
+          }),
+        ),
+      );
+      assert.deepEqual(race.map((r) => r.status).sort(), [429, 502]);
+      assert.equal(modelRequests(), beforeLimit + 1);
+      assert.equal(await calls(), 60);
+      assert.equal(
+        (
+          await request("/api/projects/" + limited.id, "DELETE", {
+            title: limited.title,
           })
         ).status,
-        502,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      const input = { prompt: "预算器", baseVersion: null };
+      assert.equal(
+        (await request(generatePath(sibling.id), "POST", input)).status,
+        429,
       );
       assert.equal(
         (
-          await request(limitedPath + "/generate", "POST", {
-            prompt: "预算器",
-            baseVersion: null,
+          await request(
+            generatePath(extra.id),
+            "POST",
+            input,
+            workspaceOrigin,
+            otherCookie,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      assert.equal(modelRequests(), beforeLimit + 2);
+      await audit.query(
+        `UPDATE model_calls SET called_at=now()-interval '25 hours'
+         WHERE ctid=(SELECT ctid FROM model_calls WHERE owner_hash=$1 ORDER BY called_at LIMIT 1)`,
+        [owner.owner_hash],
+      );
+      assert.equal(await calls(), 59);
+      assert.equal(
+        (await request(generatePath(sibling.id), "POST", input)).status,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      assert.equal(
+        (
+          await request(generatePath(sibling.id), "POST", {
+            ...input,
+            baseVersion: 1,
           })
         ).status,
         429,
       );
-      assert.equal(
-        (await request(limitedPath, "DELETE", { title: limited.title })).status,
-        200,
-      );
-      assert.equal(await calls(), 60);
       console.log(
-        "Passed single-call generation, manual retry, quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
+        "Passed single-call generation, manual retry, per-owner rolling quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
       );
     } finally {
       await audit.end();

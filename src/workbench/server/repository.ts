@@ -209,15 +209,18 @@ export async function readProject(
   });
 }
 
-async function checkQuota(client: PoolClient) {
-  await client.query("SELECT pg_advisory_xact_lock(18422701)");
+async function checkQuota(client: PoolClient, owner: string) {
+  await client.query("SELECT pg_advisory_xact_lock(18422701, hashtext($1))", [
+    owner,
+  ]);
   const quota = await client.query<{ used: number }>(
-    "SELECT count(*)::integer AS used FROM model_calls WHERE called_at >= now() - interval '24 hours'",
+    "SELECT count(*)::integer AS used FROM model_calls WHERE owner_hash = $1 AND called_at >= now() - interval '24 hours'",
+    [owner],
   );
   if (quota.rows[0].used >= 60) {
     throw new WorkbenchError(
       429,
-      "工作台已达到过去 24 小时的生成次数上限，请稍后重试。",
+      "你已用完过去 24 小时内的 60 次生成额度，请稍后重试。",
     );
   }
 }
@@ -254,7 +257,7 @@ export async function reserveGeneration(
     if (baseVersion === null && base.rowCount) {
       throw new WorkbenchError(400, "请先选择一个已有版本。");
     }
-    await checkQuota(client);
+    await checkQuota(client, owner);
     const reserved = await client.query(
       "INSERT INTO generations (id, project_id, prompt, base_version, status) VALUES ($1, $2, $3, $4, 'pending') ON CONFLICT (id) DO NOTHING",
       [id, projectId, prompt, baseVersion],
