@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { buildBundle, type Source } from "./bundle";
-import { WorkbenchError } from "./http";
+import type { Source } from "./bundle";
+import { objectValue, WorkbenchError } from "./http";
+import { buildReactProject, modelBase } from "./react-project";
 
 const endpoint = "https://sharecloud.succaiss.com/v1/chat/completions";
 const upstreamErrors: Partial<Record<number, string>> = {
@@ -11,11 +12,11 @@ const upstreamErrors: Partial<Record<number, string>> = {
   429: "模型服务请求受限，请稍后重试。",
 };
 const instructions = [
-  "你为 PromptShip 生成自包含、可交互的单页网站，包括品牌官网、活动落地页、作品集、管理后台界面、数据看板和交互工具。按用户指定的类型、内容和视觉风格制作页面，避免无关代码。",
-  "按顺序输出四个 Markdown 代码块，语言分别标记为 json、html、css、javascript。每个代码块的起止围栏各占一行。json 只含 title、slug、summary 三个字符串。其余三个代码块直接写对应的完整代码，不转义为 JSON 字符串。省略额外的解释和项目文件清单。",
+  "你为 PromptShip 生成可独立开发、可交互的 React 与 TypeScript 单页项目。按用户指定的类型、内容和视觉风格实现。",
+  "输出 Markdown 代码块。第一块标记 json，包含 title、slug、summary 三个字符串。随后每个文件单独一个代码块，开头围栏使用「语言 空格 文件路径」，例如 tsx src/App.tsx 或 css src/styles/app.css。结束围栏单独一行。文件正文直接写代码，不转义。输出完整项目源码，省略额外解释。",
   "slug 用 3 到 48 位小写英文字母、数字和连字符，以字母开头、字母或数字结尾。",
-  "html 只写 body 内的普通语义 HTML。不含 script、链接跳转或内联事件。页面使用清晰的视觉层级、自包含资源和适配桌面及手机的 CSS。",
-  "js 是普通脚本，通过 DOM 事件和按钮实现同页导航、视图切换、表单校验、计算、筛选、排序和本地状态更新。按需求实现其中适用的交互。",
+  "必须提供 src/App.tsx，默认导出 React 组件。按需将组件、业务逻辑、样式和静态素材放在 src/components、src/features、src/styles、src/assets。可用 tsx、ts、jsx、js、css、svg。用相对路径导入项目文件，用 import './styles/app.css' 引入样式。平台提供 src/main.tsx、依赖锁文件和构建配置，模型只输出需要的应用文件。",
+  "依赖限于 React 和 React DOM。使用 React 组件、状态、事件和表单实现同页交互。用语义化控件、自包含素材、适配桌面和手机的 CSS。不要使用原始 HTML 注入或外部跳转。",
   "区分有效操作、无效操作和边界输入。以操作前后的实际状态判断是否发生变更，覆盖状态变了但分数、计数或其他派生值不变的情况。只在满足条件时执行后续动作。",
   "一次操作处理多条记录或多个分组时，每条记录或分组只处理一次，核对汇总值与单次副作用，避免循环中重复计数、保存或触发动作。修改时走查修复场景及相关的原有成功路径。",
   "需要保留的本地状态用 window.promptshipStorage.get(key, fallback) 和 window.promptshipStorage.set(key, value) 保存 JSON 值。初始化先恢复已有记录，仅在缺少记录时使用默认值，然后渲染初始画面。初始值与默认值相同也要渲染。每条成功修改持久状态的路径都保存，确保刷新后恢复记录及其状态。",
@@ -25,8 +26,8 @@ const instructions = [
   "多步流程：在同一页面内管理当前步骤、进入条件及校验。保留返回时已填内容，确认页使用最新数据。保存当前步骤和非敏感草稿，刷新后恢复。通过可见的上一步和下一步导航，校验失败留在当前步骤并定位错误字段。最终动作由用户确认，本地只登记一次，刷新可恢复演示完成状态。重新开始创建新草稿。独立步骤链接和真实业务提交标为待接入。",
   "网页应用存储用于小体积 JSON 草稿，序列化后每个存储空间总量受限。保存提示只如实描述当前浏览器内的行为；应用存储接口没有持久化结果回执。",
   "真实登录鉴权、调用业务 API 或读写服务端数据库、表单送达、邮件、支付、跨端同步和多人共享需要后端。涉及这些需求时，保留可在本地工作的界面和交互，在页面上把示例数据和模拟操作标为演示，把依赖后端的动作标为待接入。不得声称模拟操作已经在真实系统完成。",
-  "禁止联网、外部依赖、eval、请求额外权限或调用设备原生接口。允许在沙箱内使用标准 DOM、File API 和 2D Canvas。使用 textContent 显示用户输入。",
-  "已有版本时输出修改后的完整应用，保留原有交互和本地数据格式。",
+  "禁止联网、eval、请求额外权限或调用设备原生接口。允许在沙箱内使用标准 DOM、File API 和 2D Canvas。用 React 文本节点渲染用户输入。",
+  "已有版本时输出修改后的完整 React 项目，保留没有要求改变的交互和本地数据格式。基线为旧 HTML、CSS、JavaScript 时，将其实现迁移为 React 组件。",
 ].join("\n");
 
 function createIdempotencyKey() {
@@ -78,7 +79,10 @@ export async function generateApplication(
           { role: "system", content: instructions },
           {
             role: "user",
-            content: JSON.stringify({ request: prompt, currentVersion: base }),
+            content: JSON.stringify({
+              request: prompt,
+              currentVersion: modelBase(base),
+            }),
           },
         ],
       }),
@@ -110,29 +114,28 @@ export async function generateApplication(
   if (typeof content !== "string") {
     throw new WorkbenchError(502, "模型没有返回可用内容，请重试。");
   }
-  let source: Source;
+  let metadata: Record<string, unknown>;
+  let files: [string, string][];
   try {
     const blocks = Array.from(
       content.matchAll(
-        /^\x60\x60\x60([a-z]+)[\t ]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[\t ]*\r?$/gim,
+        /^\x60\x60\x60([a-z]+)(?:[\t ]+([^\r\n]+?))?[\t ]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[\t ]*\r?$/gim,
       ),
     );
-    const [metadata, html, css, js] = blocks;
+    const [header, ...entries] = blocks;
     if (
-      blocks.length !== 4 ||
-      metadata[1].toLowerCase() !== "json" ||
-      html[1].toLowerCase() !== "html" ||
-      css[1].toLowerCase() !== "css" ||
-      !/^(?:javascript|js)$/i.test(js[1])
-    )
-      throw new Error("Unexpected model output sections");
-    const { title, slug, summary } = JSON.parse(metadata[2]) as Pick<
-      Source,
-      "title" | "slug" | "summary"
-    >;
-    source = { title, slug, summary, html: html[2], css: css[2], js: js[2] };
+      !header ||
+      header[1].toLowerCase() !== "json" ||
+      header[2] ||
+      !entries.length ||
+      entries.some((block) => !block[2])
+    ) {
+      throw new Error("Unexpected project sections");
+    }
+    metadata = objectValue(JSON.parse(header[3]));
+    files = entries.map((block) => [block[2].trim(), block[3]]);
   } catch {
     throw new WorkbenchError(502, "模型没有返回可读取的应用内容，请重试。");
   }
-  return buildBundle(source);
+  return buildReactProject(metadata, files);
 }

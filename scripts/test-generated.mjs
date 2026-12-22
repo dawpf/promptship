@@ -5,7 +5,7 @@ export function artifactContent(page) {
   return page.frameLocator('iframe[title="应用内容"]');
 }
 
-export async function checkTaskReload(page, content) {
+export async function checkTaskReload(page, content, waitForSave) {
   const input = content.locator("#add-form #task-input");
   const list = content.locator("#task-list");
   const done = list.getByRole("checkbox", {
@@ -24,11 +24,13 @@ export async function checkTaskReload(page, content) {
   assert.equal(await done.isChecked(), true);
   assert.equal(await pending.isChecked(), false);
 
+  await waitForSave?.(true);
   await page.reload();
   assert.equal(await done.isChecked(), true);
   assert.equal(await pending.isChecked(), false);
 
   await done.uncheck();
+  await waitForSave?.(false);
   await page.reload();
   assert.equal(await done.isChecked(), false);
 }

@@ -3,7 +3,7 @@ import { Script } from "node:vm";
 import sanitizeHtml from "sanitize-html";
 import { objectValue, WorkbenchError } from "./http";
 
-export type Source = {
+export type LegacySource = {
   title: string;
   slug: string;
   summary: string;
@@ -11,6 +11,12 @@ export type Source = {
   css: string;
   js: string;
 };
+
+export type ReactSource = Pick<LegacySource, "title" | "slug" | "summary"> & {
+  files: Record<string, string>;
+};
+
+export type Source = LegacySource | ReactSource;
 
 const tags = [
   ...sanitizeHtml.defaults.allowedTags,
@@ -35,14 +41,13 @@ const tags = [
 export const slugPattern = /^[a-z][a-z0-9-]{1,46}[a-z0-9]$/;
 export const documentFormat = '<meta name="promptship-document" content="2">';
 
-const store = `(() => {
-  const program = document.currentScript.previousElementSibling.textContent;
+export function storageBootstrap(start: string) {
+  return `(() => {
+  const boot = document.currentScript;
   const relayed = window.parent !== window && location.pathname.endsWith("/document");
   const memory = new Map();
   function run() {
-    const script = document.createElement("script");
-    script.textContent = program;
-    document.body.append(script);
+    ${start}
   }
   window.promptshipStorage = {
     get(key, fallback = null) {
@@ -78,10 +83,16 @@ const store = `(() => {
   window.addEventListener("message", initialize);
   window.parent.postMessage({ type: "promptship:ready" }, location.origin);
 })();`;
+}
 
-function textField(
+export const inlineProgram = storageBootstrap(`
+    const script = document.createElement("script");
+    script.textContent = boot.previousElementSibling.textContent;
+    document.body.append(script);`);
+
+export function textField(
   record: Record<string, unknown>,
-  key: keyof Source,
+  key: string,
   max: number,
 ) {
   const value = record[key];
@@ -105,7 +116,7 @@ export function safeText(value: string) {
 
 export function buildBundle(value: unknown) {
   const record = objectValue(value);
-  const source: Source = {
+  const source: LegacySource = {
     title: textField(record, "title", 80),
     slug: textField(record, "slug", 48).toLowerCase(),
     summary: textField(record, "summary", 400),
@@ -183,7 +194,7 @@ export function buildBundle(value: unknown) {
   if (!body.trim())
     throw new WorkbenchError(502, "模型没有生成可显示的内容，请重试。");
 
-  const hashes = [store, source.js].map(
+  const hashes = [inlineProgram, source.js].map(
     (script) =>
       "'sha256-" + createHash("sha256").update(script).digest("base64") + "'",
   );
@@ -207,7 +218,7 @@ export function buildBundle(value: unknown) {
     "<style>" + source.css + "</style></head><body>",
     body,
     '<script type="text/plain">' + source.js + "</script>",
-    "<script>" + store + "</script></body></html>",
+    "<script>" + inlineProgram + "</script></body></html>",
   ].join("\n");
   return {
     source,
