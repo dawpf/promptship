@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && npm run build:worker",
     "start": "next start",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
@@ -19,7 +19,10 @@
     "apk:worker": "node --env-file-if-exists=.env.local scripts/apk-worker.mjs",
     "test:workbench": "node scripts/test-workbench.mjs",
     "test:generated": "node scripts/test-generated.mjs",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run build && npm run smoke"
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run build && npm run smoke",
+    "build:worker": "esbuild src/workbench/server/generation-worker.ts --bundle --packages=external --platform=node --format=cjs --outfile=.next/generation-worker.cjs",
+    "generation:worker": "node --env-file-if-exists=.env.local .next/generation-worker.cjs",
+    "generation:stats": "node --env-file-if-exists=.env.local scripts/generation-stats.mjs"
   },
   "dependencies": {
     "esbuild": "0.28.2",

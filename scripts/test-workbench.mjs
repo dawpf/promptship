@@ -34,13 +34,38 @@ const gateway = createServer((request, response) => {
       result.pipe(response);
     },
   );
-  upstream.on("error", () => response.writeHead(502).end());
+  upstream.on("error", () => {
+    if (!response.headersSent) response.writeHead(502).end();
+    else if (!response.writableEnded) response.destroy();
+  });
 });
 gateway.listen(0, "127.0.0.1");
 await once(gateway, "listening");
 const apps = "http://127.0.0.1:" + gateway.address().port;
 const fixture = new URL("./model-fixture.mjs", import.meta.url).href;
 const apkDirectory = process.env.PROMPTSHIP_TEST_APK_DIR ?? "";
+const options = {
+  cwd: fileURLToPath(new URL("../", import.meta.url)),
+  env: {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+    PROMPTSHIP_MODEL_API_KEY: "fixture",
+    PROMPTSHIP_MODEL_ID: "fixture",
+    PROMPTSHIP_ORIGIN: workspaceOrigin,
+    PROMPTSHIP_APPS_ORIGIN: apps,
+    PROMPTSHIP_APK_DIR: apkDirectory,
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+};
+function startWorker() {
+  const child = spawn(
+    process.execPath,
+    ["--import", fixture, ".next/generation-worker.cjs"],
+    options,
+  );
+  collect(child);
+  return child;
+}
 const server = spawn(
   process.execPath,
   [
@@ -53,26 +78,43 @@ const server = spawn(
     "--port",
     port,
   ],
-  {
-    cwd: fileURLToPath(new URL("../", import.meta.url)),
-    env: {
-      ...process.env,
-      DATABASE_URL: databaseUrl,
-      PROMPTSHIP_MODEL_API_KEY: "fixture",
-      PROMPTSHIP_MODEL_ID: "fixture",
-      PROMPTSHIP_ORIGIN: workspaceOrigin,
-      PROMPTSHIP_APPS_ORIGIN: apps,
-      PROMPTSHIP_APK_DIR: apkDirectory,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  },
+  options,
 );
 let output = "";
-for (const stream of [server.stdout, server.stderr])
-  stream.on("data", (chunk) => {
-    output += chunk;
-  });
+function collect(child) {
+  for (const stream of [child.stdout, child.stderr])
+    stream.on("data", (chunk) => {
+      output += chunk;
+    });
+}
+collect(server);
+let worker = startWorker();
 let cookie = "";
+async function waitForGeneration(
+  path,
+  id,
+  until = (g) => g.status !== "pending",
+) {
+  for (let i = 0; i < 200; i++) {
+    const latest = await (await request(path)).json();
+    const generation = latest.generations.find((g) => g.id === id);
+    assert.ok(generation);
+    if (until(generation)) return latest;
+    await delay(100);
+  }
+  throw new Error("Generation did not reach the expected state");
+}
+async function generate(path, body, status = "succeeded") {
+  const generationId = randomUUID();
+  const response = await request(path + "/generate", "POST", {
+    ...body,
+    generationId,
+  });
+  assert.equal(response.status, 202);
+  const project = await waitForGeneration(path, generationId);
+  assert.equal(project.generations.at(-1).status, status, body.prompt);
+  return project;
+}
 
 async function request(
   path,
@@ -149,9 +191,9 @@ try {
   ]);
   assert.deepEqual(
     parallel.map((response) => response.status).sort(),
-    [200, 409],
+    [202, 409],
   );
-  const first = await parallel.find((response) => response.ok).json();
+  const first = await waitForGeneration(path, generationId);
   assert.equal(first.versions[0].number, 1);
   assert.equal(first.versions[0].hasSource, true);
   assert.equal(first.generations[0].id, generationId);
@@ -268,12 +310,15 @@ try {
     ["模拟额度不足", "模型服务额度不足，请检查 API 账户余额。"],
     ["模拟模型只返回说明", "模型没有返回可读取的应用内容，请重试。"],
   ]) {
-    const rejected = await request(path + "/generate", "POST", {
-      prompt,
-      baseVersion: 1,
-    });
-    assert.equal(rejected.status, 502);
-    assert.deepEqual(await rejected.json(), { error: expected });
+    const rejected = await generate(
+      path,
+      {
+        prompt,
+        baseVersion: 1,
+      },
+      "failed",
+    );
+    assert.equal(rejected.generations.at(-1).detail, expected);
     const unchanged = await (await request(path)).json();
     assert.equal(unchanged.versions.length, 1);
     assert.equal(unchanged.publishedVersion, 1);
@@ -289,11 +334,15 @@ try {
     );
   }
 
-  const invalid = await request(path + "/generate", "POST", {
-    prompt: "故障",
-    baseVersion: 1,
-  });
-  assert.equal(invalid.status, 502);
+  const invalid = await generate(
+    path,
+    {
+      prompt: "故障",
+      baseVersion: 1,
+    },
+    "failed",
+  );
+  assert.equal(invalid.generations.at(-1).attempts, 3);
   assert.equal(
     await (await fetch(live + "/document")).text(),
     firstLiveDocument,
@@ -304,12 +353,10 @@ try {
   assert.equal(renamedProject.title, "我的旅行预算");
   assert.equal(renamedProject.publishUrl, live);
   assert.deepEqual(renamedProject.versions, first.versions);
-  const edited = await request(path + "/generate", "POST", {
+  const second = await generate(path, {
     prompt: "更新",
     baseVersion: 1,
   });
-  assert.equal(edited.status, 200);
-  const second = await edited.json();
   assert.equal(second.versions[0].number, 2);
   assert.equal(second.title, "我的旅行预算");
   assert.equal(second.publishedVersion, 1);
@@ -407,12 +454,10 @@ try {
   const taskProjectResponse = await request("/api/projects", "POST");
   assert.equal(taskProjectResponse.status, 201);
   const taskPath = "/api/projects/" + (await taskProjectResponse.json()).id;
-  const taskV1Response = await request(taskPath + "/generate", "POST", {
+  const taskV1 = await generate(taskPath, {
     prompt: "回归任务清单",
     baseVersion: null,
   });
-  assert.equal(taskV1Response.status, 200);
-  const taskV1 = await taskV1Response.json();
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext();
@@ -466,12 +511,10 @@ try {
     });
     assert.deepEqual(sandboxErrors, ["SecurityError", "SecurityError"]);
 
-    const taskV2Response = await request(taskPath + "/generate", "POST", {
+    const taskV2 = await generate(taskPath, {
       prompt: "回归任务清单第二版",
       baseVersion: 1,
     });
-    assert.equal(taskV2Response.status, 200);
-    const taskV2 = await taskV2Response.json();
     const taskPublishedResponse = await request(taskPath + "/publish", "POST", {
       version: 1,
     });
@@ -563,20 +606,207 @@ try {
           status,
         );
       assert.equal((await fetch(live)).status, 200);
+      const testProject = await (await request("/api/projects", "POST")).json();
+      const jobPath = "/api/projects/" + testProject.id;
+      const attempts = async (id) =>
+        (
+          await audit.query(
+            "SELECT * FROM generation_attempts WHERE generation_id=$1 ORDER BY attempt",
+            [id],
+          )
+        ).rows;
+      let version = null;
+      for (const [prompt, outcomes] of [
+        ["模拟暂时限流", ["http_429", "success"]],
+        ["模拟断线", ["connection", "success"]],
+        ["模拟波动后截断", ["http_503", "truncated", "success"]],
+      ]) {
+        const result = await generate(jobPath, {
+          prompt,
+          baseVersion: version,
+        });
+        version = (version ?? 0) + 1;
+        assert.equal(result.versions.length, version);
+        const logs = await attempts(result.generations.at(-1).id);
+        assert.deepEqual(
+          logs.map((a) => a.outcome),
+          outcomes,
+        );
+        if (prompt === "模拟暂时限流") {
+          assert.ok(logs[1].started_at - logs[0].started_at >= 2000);
+          assert.equal(logs[0].request_id, "fixture-429");
+        }
+        if (prompt === "模拟波动后截断") {
+          assert.equal(logs[1].finish_reason, "length");
+          assert.equal(logs[1].output_tokens, 12000);
+          assert.equal(logs[2].kind, "correction");
+        }
+      }
+      for (const prompt of ["模拟额度耗尽", "模拟长限流"]) {
+        const failedJob = await generate(
+          jobPath,
+          { prompt, baseVersion: version },
+          "failed",
+        );
+        assert.equal(failedJob.generations.at(-1).attempts, 1);
+      }
+      async function submit(prompt) {
+        const id = randomUUID();
+        assert.equal(
+          (
+            await request(jobPath + "/generate", "POST", {
+              prompt,
+              generationId: id,
+              baseVersion: version,
+            })
+          ).status,
+          202,
+        );
+        await waitForGeneration(jobPath, id, (g) => g.phase === "requesting");
+        return id;
+      }
+      const abandoned = await submit("模拟停止");
+      const cancel = { generationId: abandoned };
+      assert.equal(
+        (
+          await request(
+            jobPath + "/generate",
+            "DELETE",
+            cancel,
+            workspaceOrigin,
+            otherCookie,
+          )
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await request(
+            jobPath + "/generate",
+            "DELETE",
+            cancel,
+            "https://other.example",
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(jobPath + "/generate", "DELETE", {
+            generationId: randomUUID(),
+          })
+        ).status,
+        409,
+      );
+      assert.equal(
+        (await request(jobPath, "DELETE", { title: "PromptShip 测试预算器" }))
+          .status,
+        409,
+      );
+      await page.goto(workspace);
+      await page
+        .getByRole("button", { name: "切换项目，当前为 " + taskV1.title })
+        .waitFor();
+      await page.evaluate(
+        (id) => globalThis.localStorage.setItem("promptship:last-project", id),
+        testProject.id,
+      );
+      await page.reload();
+      await page.getByText(/第 1\/3 次 · 已用 \d+ 秒/).waitFor();
+      await page.getByRole("button", { name: "停止生成" }).click();
+      await page.getByRole("button", { name: /重新生成/ }).waitFor();
+      assert.equal((await attempts(abandoned))[0].outcome, "cancelled");
+      assert.equal(
+        (await request(jobPath + "/generate", "DELETE", cancel)).status,
+        409,
+      );
+      await page.evaluate(
+        (id) => globalThis.localStorage.setItem("promptship:last-project", id),
+        taskV1.id,
+      );
+      for (
+        let n = 0;
+        n < 90 && !output.includes("late response delivered");
+        n++
+      )
+        await delay(100);
+      assert.match(output, /late response delivered/);
+      const afterStop = await (await request(jobPath)).json();
+      assert.equal(afterStop.versions.length, version);
+      assert.equal(afterStop.generations.at(-1).status, "cancelled");
+      const interrupted = await submit("中断恢复");
+      async function restart(id) {
+        const exited = once(worker, "exit");
+        worker.kill("SIGKILL");
+        await exited;
+        worker = startWorker();
+        return waitForGeneration(jobPath, id);
+      }
+      const resumed = await restart(interrupted);
+      assert.equal(resumed.versions.length, ++version);
+      assert.deepEqual(
+        (await attempts(interrupted)).map((a) => a.outcome),
+        ["interrupted", "success"],
+      );
+      // Hold the project row to interrupt version saving after the checkpoint.
+      const saving = await submit("保存恢复");
+      await audit.query("BEGIN");
+      try {
+        await audit.query("SELECT id FROM projects WHERE id=$1 FOR UPDATE", [
+          testProject.id,
+        ]);
+        await waitForGeneration(jobPath, saving, (g) => g.phase === "saving");
+        const exited = once(worker, "exit");
+        worker.kill("SIGKILL");
+        await exited;
+        assert.equal((await attempts(saving))[0].outcome, "received");
+      } finally {
+        await audit.query("ROLLBACK");
+      }
+      await audit.query("UPDATE generations SET run_after=now() WHERE id=$1", [
+        saving,
+      ]);
+      worker = startWorker();
+      const recovered = await waitForGeneration(jobPath, saving);
+      assert.equal(recovered.versions.length, ++version);
+      assert.deepEqual(
+        (await attempts(saving)).map((a) => a.outcome),
+        ["success"],
+      );
+      assert.equal(
+        (
+          await audit.query(
+            "SELECT 1 FROM generations WHERE project_id=$1 AND checkpoint IS NOT NULL",
+            [testProject.id],
+          )
+        ).rowCount,
+        0,
+      );
+      const timedOut = await submit("模拟停止");
+      await audit.query(
+        "UPDATE generations SET created_at=now()-interval '5 minutes' WHERE id=$1",
+        [timedOut],
+      );
+      const expired = await waitForGeneration(jobPath, timedOut);
+      assert.equal(
+        expired.generations.find((g) => g.id === timedOut).status,
+        "failed",
+      );
+      assert.equal(
+        (await request(jobPath, "DELETE", { title: expired.title })).status,
+        200,
+      );
+      assert.equal((await attempts(saving)).length, 0);
+      assert.equal((await attempts(timedOut)).length, 0);
+      console.log(
+        "Passed transient retry, Retry-After, connection replay, truncated output, cancellation, deadline and worker restart before/after checkpoint.",
+      );
       const trial = await (await request("/api/projects", "POST")).json();
       const trialPath = "/api/projects/" + trial.id;
       let count = await calls();
       for (const prompt of ["模拟密钥无效", "模拟额度不足", "故障"]) {
-        assert.equal(
-          (
-            await request(trialPath + "/generate", "POST", {
-              prompt,
-              baseVersion: null,
-            })
-          ).status,
-          502,
-        );
-        count += prompt === "故障" ? 2 : 1;
+        await generate(trialPath, { prompt, baseVersion: null }, "failed");
+        count += prompt === "故障" ? 3 : 1;
         assert.equal(await calls(), count);
       }
       const failed = await (await request(trialPath)).json();
@@ -598,12 +828,10 @@ try {
         "校验字符",
         "校验构建",
       ]) {
-        const result = await request(repairPath + "/generate", "POST", {
+        const saved = await generate(repairPath, {
           prompt,
           baseVersion,
         });
-        assert.equal(result.status, 200, prompt);
-        const saved = await result.json();
         baseVersion = (baseVersion ?? 0) + 1;
         count += 2;
         assert.equal(await calls(), count);
@@ -849,15 +1077,10 @@ try {
           .status,
         200,
       );
-      assert.equal(
-        (
-          await request(replacementPath + "/generate", "POST", {
-            prompt: v1Input.prompt,
-            baseVersion: null,
-          })
-        ).status,
-        200,
-      );
+      await generate(replacementPath, {
+        prompt: v1Input.prompt,
+        baseVersion: null,
+      });
       const replacementLive = await (
         await request(replacementPath + "/publish", "POST", { version: 1 })
       ).json();
@@ -869,6 +1092,35 @@ try {
         (await request(replacementPath, "DELETE", removeBody)).status,
         200,
       );
+      const allowance = 60 - (await calls());
+      assert.ok(allowance > 1);
+      await audit.query(
+        "INSERT INTO model_calls(called_at) SELECT now() FROM generate_series(1,$1::int)",
+        [allowance - 1],
+      );
+      const limited = await (await request("/api/projects", "POST")).json();
+      const limitedPath = "/api/projects/" + limited.id;
+      const outOfQuota = await generate(
+        limitedPath,
+        { prompt: "故障", baseVersion: null },
+        "failed",
+      );
+      assert.equal(outOfQuota.generations.at(-1).attempts, 1);
+      assert.match(outOfQuota.generations.at(-1).detail, /上限/);
+      assert.equal(
+        (
+          await request(limitedPath + "/generate", "POST", {
+            prompt: "预算器",
+            baseVersion: null,
+          })
+        ).status,
+        429,
+      );
+      assert.equal(
+        (await request(limitedPath, "DELETE", { title: limited.title })).status,
+        200,
+      );
+      assert.equal(await calls(), 60);
       console.log(
         "Passed bounded model repair, quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
       );
@@ -886,9 +1138,10 @@ try {
   throw error;
 } finally {
   gateway.close();
-  if (server.pid && server.exitCode === null && server.signalCode === null) {
-    const exited = once(server, "exit");
-    server.kill();
-    await exited;
-  }
+  for (const child of [server, worker])
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
 }

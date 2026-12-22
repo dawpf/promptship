@@ -48,9 +48,17 @@ bash deploy/deploy.sh SSH_HOST main
 
 脚本归档指定提交，在操作机执行完整检查和构建，再将产物上传到服务器。激活脚本对 PromptShip 加锁，在新目录准备依赖并检查健康响应。同一健康版本可重复部署。首次部署健康后，执行 `systemctl enable promptship.service` 将服务加入开机启动。
 
-当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，覆盖两轮各 52 秒的模型调用及版本保存。
+当 `nginx-workbench-path.conf` 有改动时，同步到 PromptShip 专用的 Nginx include，保留原文件作为回退点。用 `nginx -t` 检查后平滑重载。工作台反代等待时间为 120 秒，生成请求入队即返回 HTTP 202。
 
-迁移 `006_project_cleanup.sql` 新增 `model_calls` 和 `apk_cleanup`。迁移会从过去 24 小时的生成记录初始化匿名调用时间，触发器记录新增生成，纠错调用另行计数。发布时按上文重启 APK 服务，使它从新版本处理清理任务和过期计数。检查 `SELECT count(*), min(retry_at) FROM apk_cleanup` 和服务日志。清理失败时保留任务，一分钟后重试。回退前确认清理队列已清空，保留新增表和触发器。回退应用版本无法撤销已提交的永久删除。
+### 后台生成
+
+首次部署前将 `deploy/promptship-generation.service` 安装到 `/etc/systemd/system/`，执行 `systemctl daemon-reload` 和 `systemctl enable promptship-generation.service`。激活脚本先应用迁移 007，再启动生成服务并等待数据库与模型配置检查通过，最后重启工作台。服务读取工作台环境文件，无需 APK 签名权限。只启动一个服务实例，最多并行处理两个任务。任务租约 12 秒，每 2 秒续租。发版时等待当前调用结束，异常退出由 systemd 拉起，过期租约自动接续。
+
+在 `/opt/promptship/current` 执行 `/usr/local/bin/node --env-file=/etc/promptship/workbench.env scripts/generation-stats.mjs` 核对最近 24 小时首轮和最终成功率、恢复数、耗时、调用数和模型返回的用量。追加任务 UUID 查看各次调用。统计排除已删除项目，重复提交按同项目同基线同需求失败后 10 分钟内再提交估算。上游用量可能缺失或包含幂等重放，实际费用以账单为准。用 `journalctl -u promptship-generation.service` 核对启动和脱敏的校验错误。
+
+回退同步版本前先确认无待处理任务。用当前激活脚本回退，保留迁移 007。脚本停止与旧版不匹配的生成服务，旧版提交依旧由触发器计数。旧版未完成任务沿用两分钟时限，后台不会重复执行。
+
+迁移 `006_project_cleanup.sql` 新增 `model_calls` 和 `apk_cleanup`。迁移会从过去 24 小时的生成记录初始化匿名调用时间，同步版利用触发器记录新增生成，异步版在实际尝试时统一计数。发布时按上文重启 APK 服务，使它从新版本处理清理任务和过期计数。检查 `SELECT count(*), min(retry_at) FROM apk_cleanup` 和服务日志。清理失败时保留任务，一分钟后重试。回退前确认清理队列已清空，保留新增表和触发器。回退应用版本无法撤销已提交的永久删除。
 
 验证时从服务器外访问站点，并确认 HTTPS 证书校验、首页和健康端点全部通过。
 
@@ -70,4 +78,4 @@ curl -fsS -i https://apps.kaduor.com/.well-known/promptship-ready
 ssh SSH_HOST bash -s -- PREVIOUS_COMMIT < deploy/activate.sh
 ```
 
-部署失败的自动回退与手动回退均作用于 `promptship.service`。若需要撤回 Nginx 接入，只移除 PromptShip 的子路径配置和专属产物站点，检查语法后平滑重载。
+部署失败的自动回退与手动回退均处理工作台和生成服务。若需要撤回 Nginx 接入，只移除 PromptShip 的子路径配置和专属产物站点，检查语法后平滑重载。
