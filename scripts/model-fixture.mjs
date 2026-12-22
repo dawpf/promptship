@@ -96,6 +96,47 @@ globalThis.fetch = async (input, init) => {
       choices: [{ message: { content: "请先安装框架，再创建项目。" } }],
     });
   }
+  if (prompt === "类型纠错与筛选" || prompt === "连续类型错误") {
+    // This compiles with esbuild. A new version must not be saved until
+    // the checker returns feedback including the failing source location.
+    const repaired =
+      prompt === "类型纠错与筛选" &&
+      correction?.includes("TS2339") &&
+      correction.includes("src/App.tsx") &&
+      correction.includes("invalidRows.map");
+    return modelResponse({
+      title: "记录操作",
+      slug: "test-records",
+      summary: "筛选和持久化",
+      files: {
+        "src/App.tsx": repaired
+          ? `
+        import { useState } from "react";
+        type Item = {id:string; label:string; amount:number};
+        export default function App(){
+          const [items,setItems]=useState(()=>window.promptshipStorage.get<Item[]>("items",[]));
+          const [filter,setFilter]=useState("全部");
+          const options=["餐饮","交通"].map(label=><option key={label}>{label}</option>);
+          function update(next:Item[]){setItems(next);window.promptshipStorage.set("items",next)}
+          return <main>
+            <form onSubmit={event=>{
+              event.preventDefault();
+              const data=new FormData(event.currentTarget);
+              update([...items,{id:crypto.randomUUID(),label:String(data.get("category")),amount:Number(data.get("amount"))}])
+            }}>
+            <input name="amount" id="amount" type="number"/><select name="category" id="category">{options}</select><button id="add">添加</button></form>
+            <select id="filter" value={filter} onChange={e=>setFilter(e.target.value)}><option>全部</option>{options}</select>
+            <output id="total">{1000-items.reduce((sum,x)=>sum+x.amount,0)}</output>
+            {items.filter(x=>filter==="全部"||x.label===filter).map(x=><div key={x.id} className="record">{x.label} {x.amount}
+            <button className="remove" onClick={()=>update(items.filter(y=>y.id!==x.id))}>删除</button></div>)}
+          </main>
+        }`
+          : `
+          const invalidRows = window.promptshipStorage.get("items", []);
+          export default function App(){return <p>{invalidRows.map(x=>x.amount)}</p>}`,
+      },
+    });
+  }
   if (prompt.startsWith("校验")) {
     const faults = {
       校验保留: ["src/main.tsx", "包含平台预留文件"],
@@ -104,7 +145,7 @@ globalThis.fetch = async (input, init) => {
       校验大小: ["src/large.css", "单文件超过", "字".repeat(22000)],
       校验空白: ["src/empty.ts", "文件内容为空", "  "],
       校验字符: ["src/zero.ts", "文件包含空字符", "\0"],
-      校验构建: ["src/broken.ts", "引用了不存在的文件"],
+      校验构建: ["src/broken.ts", "引用了不存在的文件", "export {}"],
     };
     const [path, reason, value = "invalid"] = faults[prompt];
     if (!correction || !correction.includes(reason)) {

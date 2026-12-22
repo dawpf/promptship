@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import { unzipSync, strFromU8 } from "fflate";
 import pg from "pg";
 import { artifactContent, checkTaskReload } from "./test-generated.mjs";
+import { checkRecords } from "./test-records.mjs";
 import { travelBudgetFixture } from "./travel-budget-fixture.mjs";
 
 const databaseUrl = process.env.PROMPTSHIP_TEST_DATABASE_URL;
@@ -242,6 +243,55 @@ try {
   ]) {
     assert.ok(firstZip[name], "Archive includes " + name);
   }
+  const manifest = JSON.parse(strFromU8(firstZip["package.json"]));
+  assert.equal(manifest.scripts.typecheck, "tsc --noEmit");
+  const compilerOptions = JSON.parse(
+    strFromU8(firstZip["tsconfig.json"]),
+  ).compilerOptions;
+  const checkSource = (source) =>
+    JSON.parse(
+      execFileSync(process.execPath, ["scripts/check-project.mjs"], {
+        input: JSON.stringify({
+          compilerOptions,
+          files: {
+            "src/App.tsx": source,
+            "src/promptship.d.ts": strFromU8(firstZip["src/promptship.d.ts"]),
+          },
+        }),
+        encoding: "utf8",
+      }),
+    );
+  const risky = checkSource(`
+    import {useState} from "react";
+    export function Rows(){
+      const [items,setItems]=useState(["a","b"]);
+      items.sort();
+      return items.filter(Boolean).map((x,i)=><button key={i} onClick={()=>setItems(items.slice(i))}>{x}</button>);
+    }`);
+  assert.deepEqual(risky.issues, []);
+  assert.deepEqual(risky.risks.sort(), [
+    "index_action",
+    "index_key",
+    "state_mutation",
+  ]);
+  const safe = checkSource(`
+    import icon from "./icon.svg";
+    const items=[{id:"1"}];
+    export default function Rows(){
+      return [...items].sort().map(item=><img key={item.id} src={icon} alt="@ts-ignore" />);
+    }`);
+  assert.deepEqual(safe, { issues: [], risks: [] });
+  const ignored = checkSource(
+    "// @ts-nocheck\nexport const example:number='bad'",
+  );
+  assert.equal(ignored.issues[0].code, "directive");
+  const restricted = checkSource(
+    'import fs from "node:fs"; export default fs;',
+  );
+  assert.ok(restricted.issues.some((issue) => issue.code === "TS2307"));
+
+  assert.equal(manifest.scripts.build, "npm run typecheck && vite build");
+  assert.equal(compilerOptions.strict, true);
   assert.match(strFromU8(firstZip["src/components/Revision.tsx"]), /版本 1/);
   assert.equal(
     (await request(archivePath(1), "GET", undefined, workspaceOrigin, ""))
@@ -800,6 +850,39 @@ try {
       assert.equal((await attempts(timedOut)).length, 0);
       console.log(
         "Passed transient retry, Retry-After, connection replay, truncated output, cancellation, deadline and worker restart before/after checkpoint.",
+      );
+      const records = await (await request("/api/projects", "POST")).json();
+      const recordsPath = "/api/projects/" + records.id;
+      const fixed = await generate(recordsPath, {
+        prompt: "类型纠错与筛选",
+        baseVersion: null,
+      });
+      const [initial, correction] = await attempts(fixed.generations[0].id);
+      assert.equal(initial.outcome, "typecheck");
+      assert.equal(correction.kind, "correction");
+      assert.equal(correction.outcome, "success");
+      assert.equal(fixed.versions.length, 1);
+      const recordsPage = await browser.newPage();
+      await checkRecords(recordsPage, "budget", fixed.versions[0].previewUrl);
+      await recordsPage.close();
+      const rejected = await generate(
+        recordsPath,
+        { prompt: "连续类型错误", baseVersion: 1 },
+        "failed",
+      );
+      assert.equal(rejected.versions.length, 1);
+      assert.deepEqual(
+        (await attempts(rejected.generations.at(-1).id)).map((a) => a.outcome),
+        ["typecheck", "typecheck", "typecheck"],
+      );
+      assert.match(output, /index_key/);
+      assert.doesNotMatch(output, /invalidRows/);
+      assert.equal(
+        (await request(recordsPath, "DELETE", { title: fixed.title })).status,
+        200,
+      );
+      console.log(
+        "Passed type feedback, filtered deletion, reload and version preservation.",
       );
       const trial = await (await request("/api/projects", "POST")).json();
       const trialPath = "/api/projects/" + trial.id;
