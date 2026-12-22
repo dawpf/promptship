@@ -202,6 +202,16 @@ try {
     assert.ok(firstZip[name], "Archive includes " + name);
   }
   assert.match(strFromU8(firstZip["src/components/Revision.tsx"]), /版本 1/);
+  assert.ok(firstZip["src/styles/label.module.css"]);
+  assert.ok(firstZip["src/data/budget.json"]);
+  assert.ok(!firstZip["src/notes.txt"] && !firstZip["./src/App.tsx"]);
+  assert.doesNotMatch(
+    Object.values(firstZip)
+      .map((bytes) => strFromU8(bytes))
+      .join(""),
+    /untrusted-/,
+  );
+  assert.doesNotMatch(firstJs, /untrusted-entry/);
   assert.equal(
     (await request(archivePath(1), "GET", undefined, workspaceOrigin, ""))
       .status,
@@ -498,6 +508,23 @@ try {
     await page.goto(live);
     const budget = artifactContent(page);
     await budget.locator("#revision").waitFor();
+    assert.equal(
+      await budget
+        .locator("h1")
+        .evaluate((el) => globalThis.getComputedStyle(el).color),
+      "rgb(17, 34, 51)",
+    );
+    assert.equal(
+      await budget
+        .locator("body")
+        .evaluate((el) =>
+          globalThis
+            .getComputedStyle(el)
+            .getPropertyValue("--base-size")
+            .trim(),
+        ),
+      "17px",
+    );
     assert.equal(await budget.locator("#revision").textContent(), "版本 2");
     await budget.getByRole("button", { name: "添加" }).click();
     assert.equal(await budget.locator("#balance").textContent(), "800");
@@ -530,11 +557,17 @@ try {
     const audit = new pg.Client({ connectionString: databaseUrl });
     await audit.connect();
     try {
+      const {
+        rows: [owner],
+      } = await audit.query("SELECT owner_hash FROM projects WHERE id=$1", [
+        project.id,
+      ]);
       const calls = async () =>
         Number(
           (
             await audit.query(
-              "SELECT count(*) FROM model_calls WHERE called_at >= now()-interval '24 hours'",
+              "SELECT count(*) FROM model_calls WHERE owner_hash=$1 AND called_at >= now()-interval '24 hours'",
+              [owner.owner_hash],
             )
           ).rows[0].count,
         );
@@ -599,15 +632,27 @@ try {
       );
       const validation = await (await request("/api/projects", "POST")).json();
       const validationPath = "/api/projects/" + validation.id;
-      for (const [prompt, reason] of [
-        ["校验保留", /包含平台预留文件/],
-        ["校验路径", /文件路径或扩展名无效/],
+      const invalidFiles = [
+        ["校验保留", /单文件超过/],
+        ["校验绝对路径", /路径/],
+        ["校验反斜杠", /路径/],
+        ["校验文件数", /超过 48 个文件/],
+        ["校验样式路径", /样式引用路径无效/],
+        ["校验目录", /路径/],
+        ["校验规范化重复", /文件路径重复/],
+        ["校验数据", /src\/data\.json.*JSON/],
+        ["校验引用", /src\/App\.tsx.*引用了不存在的文件/],
+        ["校验依赖", /不支持的依赖/],
+        ["校验缺少入口", /src\/App\.tsx/],
+        ["校验总量", /项目总大小/],
+        ["校验路径", /路径/],
         ["校验重复", /文件路径重复/],
         ["校验大小", /单文件超过/],
         ["校验空白", /文件内容为空/],
         ["校验字符", /文件包含空字符/],
         ["校验构建", /引用了不存在的文件/],
-      ]) {
+      ];
+      for (const [prompt, reason] of invalidFiles) {
         const previous = modelRequests();
         const result = await request(validationPath + "/generate", "POST", {
           prompt,
@@ -620,7 +665,7 @@ try {
       }
       const rejected = await (await request(validationPath)).json();
       assert.equal(rejected.versions.length, 0);
-      assert.equal(rejected.generations.length, 7);
+      assert.equal(rejected.generations.length, invalidFiles.length);
       assert.ok(rejected.generations.every((g) => g.status === "failed"));
       const retryInput = { prompt: "手动重试与筛选", baseVersion: null };
       const beforeRetry = modelRequests();
@@ -914,36 +959,74 @@ try {
       const allowance = 60 - (await calls());
       assert.ok(allowance > 1);
       await audit.query(
-        "INSERT INTO model_calls(called_at) SELECT now() FROM generate_series(1,$1::int)",
-        [allowance - 1],
+        "INSERT INTO model_calls(owner_hash) SELECT $1 FROM generate_series(1,$2::int)",
+        [owner.owner_hash, allowance - 1],
       );
       const limited = await (await request("/api/projects", "POST")).json();
-      const limitedPath = "/api/projects/" + limited.id;
-      assert.equal(
-        (
-          await request(limitedPath + "/generate", "POST", {
+      const sibling = await (await request("/api/projects", "POST")).json();
+      const generatePath = (id) => "/api/projects/" + id + "/generate";
+      const beforeLimit = modelRequests();
+      const race = await Promise.all(
+        [limited, sibling].map(({ id }) =>
+          request(generatePath(id), "POST", {
             prompt: "故障",
             baseVersion: null,
+          }),
+        ),
+      );
+      assert.deepEqual(race.map((r) => r.status).sort(), [429, 502]);
+      assert.equal(modelRequests(), beforeLimit + 1);
+      assert.equal(await calls(), 60);
+      assert.equal(
+        (
+          await request("/api/projects/" + limited.id, "DELETE", {
+            title: limited.title,
           })
         ).status,
-        502,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      const input = { prompt: "预算器", baseVersion: null };
+      assert.equal(
+        (await request(generatePath(sibling.id), "POST", input)).status,
+        429,
       );
       assert.equal(
         (
-          await request(limitedPath + "/generate", "POST", {
-            prompt: "预算器",
-            baseVersion: null,
+          await request(
+            generatePath(extra.id),
+            "POST",
+            input,
+            workspaceOrigin,
+            otherCookie,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      assert.equal(modelRequests(), beforeLimit + 2);
+      await audit.query(
+        `UPDATE model_calls SET called_at=now()-interval '25 hours'
+         WHERE ctid=(SELECT ctid FROM model_calls WHERE owner_hash=$1 ORDER BY called_at LIMIT 1)`,
+        [owner.owner_hash],
+      );
+      assert.equal(await calls(), 59);
+      assert.equal(
+        (await request(generatePath(sibling.id), "POST", input)).status,
+        200,
+      );
+      assert.equal(await calls(), 60);
+      assert.equal(
+        (
+          await request(generatePath(sibling.id), "POST", {
+            ...input,
+            baseVersion: 1,
           })
         ).status,
         429,
       );
-      assert.equal(
-        (await request(limitedPath, "DELETE", { title: limited.title })).status,
-        200,
-      );
-      assert.equal(await calls(), 60);
       console.log(
-        "Passed single-call generation, manual retry, quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
+        "Passed single-call generation, manual retry, per-owner rolling quota, project search, pagination, confirmations, browser tabs, cascading cleanup and revoked links.",
       );
     } finally {
       await audit.end();

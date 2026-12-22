@@ -99,8 +99,19 @@ globalThis.fetch = async (input, init) => {
   }
   if (prompt.startsWith("校验")) {
     const faults = {
-      校验保留: ["src/main.tsx"],
-      校验路径: ["src/private-client.module.css"],
+      校验保留: ["src/main.tsx", "x".repeat(65537)],
+      校验绝对路径: ["/src/App.tsx"],
+      校验反斜杠: ["src\\extra.ts"],
+      校验文件数: ["README.md"],
+      校验样式路径: ["src/main.tsx", 'import "./../outside.css";'],
+      校验目录: ["src/node_modules/pkg/index.ts"],
+      校验规范化重复: ["./src/App.tsx"],
+      校验数据: ["src/data.json", "{invalid}"],
+      校验引用: ["src/note.txt"],
+      校验依赖: ["package.json", '{"dependencies":{"other":"1"}}'],
+      校验缺少入口: ["src/main.tsx"],
+      校验总量: ["README.md", "x".repeat(60000)],
+      校验路径: ["src/../private-client.module.css"],
       校验重复: ["src/app.tsx"],
       校验大小: ["src/large.css", "字".repeat(22000)],
       校验空白: ["src/empty.ts", "  "],
@@ -108,17 +119,28 @@ globalThis.fetch = async (input, init) => {
       校验构建: ["src/broken.ts"],
     };
     const [path, value = "invalid"] = faults[prompt];
+    const files = {};
+    const imports = {
+      校验构建: 'import "./unknown";',
+      校验引用: 'import "./note.txt";',
+      校验依赖: 'import "other";',
+    };
+    if (prompt !== "校验缺少入口")
+      files["src/App.tsx"] =
+        (imports[prompt] ?? "") + "export default function App(){return null}";
+    files[path] = value;
+    if (prompt === "校验文件数") {
+      for (let i = 0; i < 47; i++) files["src/extra" + i + ".md"] = "extra";
+    }
+    if (prompt === "校验总量") {
+      for (const name of ["package.json", "index.html", "vite.config.ts"])
+        files[name] = value;
+    }
     return modelResponse({
       title: "校验初稿",
       slug: "test-bad",
       summary: "失败",
-      files: {
-        "src/App.tsx":
-          prompt === "校验构建"
-            ? 'import "./unknown"; export default function App(){return null}'
-            : "export default function App(){return null}",
-        [path]: value,
-      },
+      files,
     });
   }
   await delay(350);
@@ -166,6 +188,14 @@ globalThis.fetch = async (input, init) => {
       },
     });
   }
+  if (
+    currentVersion?.files?.["src/components/Revision.tsx"] &&
+    (!currentVersion.files["src/data/budget.json"] ||
+      currentVersion.files["src/main.tsx"] ||
+      currentVersion.files["package.json"] ||
+      !currentVersion.files["src/styles/label.module.css"])
+  )
+    throw new Error("Invalid iteration context");
   const revision = currentVersion ? 2 : 1;
   const slug = (prompt.match(/test-[a-f0-9]{10}/) || [
     currentVersion?.slug ?? "test-app",
@@ -178,17 +208,19 @@ globalThis.fetch = async (input, init) => {
       import { useState } from "react";
       import { Revision } from "./components/Revision";
       import "./styles/app.css";
+      import styles from "./styles/label.module.css";
+      import defaults from "./data/budget.json";
       export default function App() {
         const [amount, setAmount] = useState(200);
         const [spent, setSpent] = useState(() => window.promptshipStorage.get("spent", 0));
-        return <main><h1>${title}</h1><Revision />
+        return <main><h1 className={styles.title}>${title}</h1><Revision />
           <label htmlFor="amount">支出</label><input id="amount" type="number" value={amount}
             onChange={event => setAmount(Number(event.target.value))} />
           <button id="save" onClick={() => {
             const next = spent + amount;
             setSpent(next);
             window.promptshipStorage.set("spent", next);
-          }}>添加</button><output id="balance">{1000 - spent}</output>
+          }}>添加</button><output id="balance">{defaults.limit - spent}</output>
         </main>;
       }
     `;
@@ -197,7 +229,23 @@ globalThis.fetch = async (input, init) => {
     slug,
     summary: "测试版本 " + revision,
     files: {
-      "src/App.tsx": app,
+      "src/main.tsx":
+        'import "./styles/reset.css";\nthrow Error("untrusted-entry")',
+      "src/promptship.d.ts": "untrusted-types",
+      "index.html": "untrusted-html",
+      "package.json": '{"scripts":{"postinstall":"untrusted-command"}}',
+      "vite.config.ts": "untrusted-config",
+      "src/notes.txt": "unused note",
+      ...Object.fromEntries(
+        Array.from({ length: 14 }, (_, i) => [
+          "src/extra" + i + ".md",
+          "extra",
+        ]),
+      ),
+      "./src/App.tsx": app,
+      "src/styles/reset.css": "body{--base-size:17px}",
+      "src/styles/label.module.css": ".title{color:rgb(17,34,51)}",
+      "src/data/budget.json": '{"limit":1000}',
       "src/components/Revision.tsx":
         'export function Revision() { return <p id="revision">版本 ' +
         revision +

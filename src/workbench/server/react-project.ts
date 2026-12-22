@@ -17,14 +17,17 @@ import lockfile from "./react-template/package-lock.json";
 
 export type ReactAssets = { js: string; css: string };
 
-const maxFiles = 24;
+const maxFiles = 48;
 const maxBytes = 65536;
 const maxTotal = 228000;
 const maxPath = 160;
 const entry = "src/main.tsx";
 const declaration = "src/promptship.d.ts";
-const modelFile =
-  /^src\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:tsx?|jsx?|css|svg)$/i;
+// Only these relative names may enter the virtual project or a source ZIP.
+const relativeFile = /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/i;
+const rootExtra =
+  /^(?:index\.html|package(?:-lock)?\.json|tsconfig(?:\.[\w-]+)?\.json|vite\.config\.[cm]?[jt]s|[\w-]+\.(?:md|txt)|\.gitignore)$/i;
+const modelExtension = /\.(?:tsx?|jsx?|css|svg|json)$/;
 const reactImports = new Set([
   "react",
   "react/jsx-runtime",
@@ -32,7 +35,7 @@ const reactImports = new Set([
   "react-dom/client",
 ]);
 const entrySource = `import { createRoot } from "react-dom/client";
-import App from "./App";
+import App from "./App.tsx";
 
 if (!window.promptshipStorage) {
   window.promptshipStorage = {
@@ -53,6 +56,7 @@ if (!window.promptshipStorage) {
 createRoot(document.getElementById("root")!).render(<App />);
 `;
 const storageTypes = `declare module "*.svg" { const url: string; export default url; }
+declare module "*.module.css" { const classes: Record<string, string>; export default classes; }
 interface Window {
   promptshipStorage: {
     get<T>(key: string, fallback: T): T;
@@ -70,6 +74,8 @@ const tsconfig = {
     strict: true,
     noEmit: true,
     allowJs: true,
+    resolveJsonModule: true,
+    allowImportingTsExtensions: true,
   },
   include: ["src"],
 };
@@ -114,13 +120,87 @@ export function isReactSource(source: Source): source is ReactSource {
   return "files" in source;
 }
 
-function allowedFile(path: string) {
+function safeRelativeFile(path: string) {
   return (
     path.length <= maxPath &&
-    modelFile.test(path) &&
-    path.toLowerCase() !== entry &&
-    path.toLowerCase() !== declaration
+    relativeFile.test(path) &&
+    !/(?:^|\/)node_modules\//i.test(path)
   );
+}
+
+function allowedFile(path: string) {
+  return (
+    path.startsWith("src/") &&
+    safeRelativeFile(path) &&
+    modelExtension.test(path) &&
+    path.toLowerCase() !== entry &&
+    !/\.d\.ts$/i.test(path) &&
+    !/\/(?:package|tsconfig|jsconfig)\.json$/i.test(path)
+  );
+}
+
+function prepareFiles(generated: [string, string][]) {
+  if (generated.length > maxFiles)
+    throw new WorkbenchError(502, `项目超过 ${maxFiles} 个文件，请精简。`);
+  const files: Record<string, string> = Object.create(null);
+  const paths = new Set<string>();
+  let size = 0;
+  let entryStyles = "";
+  for (const [index, [raw, value]] of generated.entries()) {
+    const path = raw.replace(/^(?:\.\/)+/, "");
+    const key = path.toLowerCase();
+    const bytes = Buffer.byteLength(value);
+    size += bytes;
+    const safe =
+      raw.length <= maxPath && (safeRelativeFile(path) || rootExtra.test(path));
+    function reject(reason: string): never {
+      // Invalid paths can contain arbitrary model output. Never echo them.
+      const label = safe ? `（${path}）` : "";
+      throw new WorkbenchError(
+        502,
+        `第 ${index + 1} 个项目文件${label}校验失败，${reason}。`,
+      );
+    }
+    // Count and validate the original response, including files we will discard.
+    if (!safe || (!path.startsWith("src/") && !rootExtra.test(path)))
+      reject("文件路径无效，请使用 src/ 下的相对路径");
+    if (paths.has(key)) reject("文件路径重复（忽略大小写）");
+    if (value.includes("\0")) reject("文件包含空字符");
+    if (bytes > maxBytes) reject(`单文件超过 ${maxBytes} 字节`);
+    if (size > maxTotal) reject(`项目总大小超过 ${maxTotal} 字节`);
+    paths.add(key);
+
+    if (key === entry) {
+      // Preserve plain stylesheet imports without executing a model-supplied bootstrap.
+      for (const match of value.matchAll(
+        /^[ \t]*import\s*['"](\.\/[\w./-]+\.css)['"]\s*;?\s*$/gm,
+      )) {
+        if (!safeRelativeFile("src/" + match[1].slice(2)))
+          reject("样式引用路径无效");
+        entryStyles += `import ${JSON.stringify(match[1])};\n`;
+      }
+    }
+    // Missing imports still fail resolution. Never copy arbitrary extras to the ZIP.
+    if (!allowedFile(path)) continue;
+    if (!value.trim()) reject("文件内容为空");
+    if (path.endsWith(".json")) {
+      try {
+        JSON.parse(value);
+      } catch {
+        reject("JSON 数据格式无效，请使用标准 JSON");
+      }
+    }
+    files[path] = value.replace(/\r\n?/g, "\n").trim() + "\n";
+  }
+  if (!files["src/App.tsx"]) {
+    throw new WorkbenchError(
+      502,
+      "模型没有返回 React 入口组件 src/App.tsx，请重试。",
+    );
+  }
+  // Keep the style dependency in the app snapshot used for subsequent iterations.
+  files["src/App.tsx"] = entryStyles + files["src/App.tsx"];
+  return files;
 }
 
 export function modelBase(source: Source | null) {
@@ -166,7 +246,7 @@ function virtualProject(files: Record<string, string>): Plugin {
             ]),
           ].find(
             (candidate) =>
-              candidate.startsWith("src/") && Object.hasOwn(files, candidate),
+              Object.hasOwn(files, candidate) && allowedFile(candidate),
           );
           if (resolved) return { path: resolved, namespace: "project" };
         }
@@ -176,13 +256,19 @@ function virtualProject(files: Record<string, string>): Plugin {
       });
       builder.onLoad({ filter: /.*/, namespace: "project" }, (args) => {
         const extension = posix.extname(args.path).slice(1);
-        const loader = extension === "svg" ? "dataurl" : extension;
+        const loader = args.path.endsWith(".module.css")
+          ? "local-css"
+          : extension === "svg"
+            ? "dataurl"
+            : extension;
         if (
           loader !== "tsx" &&
           loader !== "ts" &&
           loader !== "jsx" &&
           loader !== "js" &&
           loader !== "css" &&
+          loader !== "local-css" &&
+          loader !== "json" &&
           loader !== "dataurl"
         ) {
           return { errors: [{ text: "Unsupported file format" }] };
@@ -200,41 +286,10 @@ export async function buildReactProject(
   const title = textField(metadata, "title", 80);
   const slug = textField(metadata, "slug", 48).toLowerCase();
   const summary = textField(metadata, "summary", 400);
-  const files: Record<string, string> = Object.create(null);
-  const paths = new Set<string>();
-  let size = 0;
   if (!slugPattern.test(slug))
     throw new WorkbenchError(502, "项目 slug 格式无效，请使用小写英文短名。");
   if (/\n/.test(title)) throw new WorkbenchError(502, "项目标题必须为单行。");
-  if (generated.length > maxFiles)
-    throw new WorkbenchError(502, `项目超过 ${maxFiles} 个文件，请精简。`);
-  for (const [index, [path, value]] of generated.entries()) {
-    const bytes = Buffer.byteLength(value);
-    size += bytes;
-    const key = path.toLowerCase();
-    let problem;
-    if (key === entry || key === declaration)
-      problem = "包含平台预留文件，请移除";
-    else if (!allowedFile(path)) problem = "文件路径或扩展名无效";
-    else if (paths.has(key)) problem = "文件路径重复（忽略大小写）";
-    else if (!value.trim()) problem = "文件内容为空";
-    else if (value.includes("\0")) problem = "文件包含空字符";
-    else if (bytes > maxBytes) problem = `单文件超过 ${maxBytes} 字节`;
-    else if (size > maxTotal) problem = `项目总大小超过 ${maxTotal} 字节`;
-    if (problem)
-      throw new WorkbenchError(
-        502,
-        `第 ${index + 1} 个项目文件校验失败，${problem}。`,
-      );
-    paths.add(key);
-    files[path] = value.replace(/\r\n?/g, "\n").trim() + "\n";
-  }
-  if (!files["src/App.tsx"]) {
-    throw new WorkbenchError(
-      502,
-      "模型没有返回 React 入口组件 src/App.tsx，请重试。",
-    );
-  }
+  const files = prepareFiles(generated);
   Object.assign(files, {
     [entry]: entrySource,
     [declaration]: storageTypes,
@@ -299,7 +354,12 @@ export async function buildReactProject(
       issue.text === "Only project files and React may be imported"
         ? "引用了不存在的文件或不支持的依赖"
         : "请检查组件语法、导出和导入";
-    throw new WorkbenchError(502, `React 项目构建失败，${reason}。`);
+    const file = issue.location?.file?.replace(/^project:/, "");
+    const location =
+      file && Object.hasOwn(files, file)
+        ? `（${file} 第 ${issue.location.line} 行）`
+        : "";
+    throw new WorkbenchError(502, `React 项目构建失败${location}，${reason}。`);
   }
   const source: ReactSource = { title, slug, summary, files };
   const document = appDocument(
