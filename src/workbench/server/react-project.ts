@@ -12,6 +12,7 @@ import {
   type Source,
 } from "./bundle";
 import { WorkbenchError } from "./http";
+import { checkProject } from "./project-check";
 import manifest from "./react-template/package.json";
 import lockfile from "./react-template/package-lock.json";
 
@@ -34,7 +35,11 @@ export class OutputError extends WorkbenchError {
       bytes?: number;
       total?: number;
       line?: number;
+      code?: string;
+      risks?: string[];
     } = {},
+    readonly stage = "output_files",
+    readonly feedback?: string,
   ) {
     super(502, message);
   }
@@ -68,7 +73,8 @@ if (!window.promptshipStorage) {
 
 createRoot(document.getElementById("root")!).render(<App />);
 `;
-const storageTypes = `interface Window {
+const storageTypes = `declare module "*.svg" { const url: string; export default url; }
+interface Window {
   promptshipStorage: {
     get<T>(key: string, fallback: T): T;
     set(key: string, value: unknown): void;
@@ -85,6 +91,9 @@ const tsconfig = {
     strict: true,
     noEmit: true,
     allowJs: true,
+    checkJs: true,
+    skipLibCheck: true,
+    types: ["react", "react-dom"],
   },
   include: ["src"],
 };
@@ -211,6 +220,7 @@ function virtualProject(files: Record<string, string>): Plugin {
 export async function buildReactProject(
   metadata: Record<string, unknown>,
   generated: [string, string][],
+  signal: AbortSignal,
 ) {
   const title = textField(metadata, "title", 80);
   const slug = textField(metadata, "slug", 48).toLowerCase();
@@ -267,9 +277,43 @@ export async function buildReactProject(
     "vite.config.ts":
       'import { defineConfig } from "vite";\n\nexport default defineConfig({ base: "./" });\n',
     "README.md":
-      "## 本地开发\n\n使用 Node.js 24。执行 `npm ci` 安装依赖，再运行 `npm run dev`。执行 `npm run build` 生成 dist/，使用 `npm run preview` 预览。\n",
+      "## 本地开发\n\n使用 Node.js 24。执行 `npm ci` 安装依赖，再运行 `npm run dev`。执行 `npm run typecheck` 检查类型，`npm run build` 会先检查类型再生成 dist/，使用 `npm run preview` 预览。\n",
   });
 
+  let checked;
+  try {
+    checked = await checkProject(files, tsconfig.compilerOptions, signal);
+  } catch {
+    signal.throwIfAborted();
+    throw new WorkbenchError(503, "项目检查服务暂时不可用，请稍后重试。");
+  }
+  if (checked.issues.length) {
+    const first = checked.issues[0];
+    throw new OutputError(
+      "React 项目类型检查失败，请检查类型声明与数据读取。",
+      {
+        code: first.code,
+        risks: checked.risks,
+        line: first.line,
+        file:
+          generated.findIndex(([path]) => path === first.path) + 1 || undefined,
+      },
+      "typecheck",
+      JSON.stringify({
+        stage: "typecheck",
+        issues: checked.issues,
+        source: excerpt(first.path, first.line),
+      }),
+    );
+  }
+  function excerpt(path: string | undefined, line: number | undefined) {
+    if (!path || !Object.hasOwn(files, path) || !allowedFile(path)) return;
+    return files[path]
+      .split("\n")
+      .slice(Math.max(0, (line ?? 1) - 6), (line ?? 1) + 4)
+      .join("\n")
+      .slice(0, 1800);
+  }
   let assets: ReactAssets;
   try {
     const { outputFiles } = await build({
@@ -297,7 +341,11 @@ export async function buildReactProject(
       /<\/style/i.test(css) ||
       Buffer.byteLength(js + css) > 1_000_000
     ) {
-      throw new OutputError("构建产物为空、过大或样式无效，请精简项目。");
+      throw new OutputError(
+        "构建产物为空、过大或样式无效，请精简项目。",
+        {},
+        "build",
+      );
     }
     assets = { js, css };
   } catch (error) {
@@ -316,10 +364,20 @@ export async function buildReactProject(
       issue.text === "Only project files and React may be imported"
         ? "引用了不存在的文件或不支持的依赖"
         : "请检查组件语法、导出和导入";
-    throw new OutputError(`React 项目构建失败，${reason}。`, {
-      file: file || undefined,
-      line: issue.location?.line,
-    });
+    throw new OutputError(
+      `React 项目构建失败，${reason}。`,
+      {
+        file: file || undefined,
+        line: issue.location?.line,
+      },
+      "build",
+      JSON.stringify({
+        stage: "build",
+        file,
+        line: issue.location?.line,
+        source: excerpt(path, issue.location?.line),
+      }),
+    );
   }
   const source: ReactSource = { title, slug, summary, files };
   const document = appDocument(
@@ -337,6 +395,7 @@ export async function buildReactProject(
   );
   return {
     source,
+    risks: checked.risks,
     document,
     assets,
     digest: createHash("sha256").update(document).digest("hex"),

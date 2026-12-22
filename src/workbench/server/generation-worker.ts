@@ -168,7 +168,9 @@ async function reject(
         error.code,
         error.message,
         error.action === "correct"
-          ? "输出未通过校验，准备纠错"
+          ? error.code === "typecheck"
+            ? "类型检查未通过，准备纠错"
+            : "输出未通过校验，准备纠错"
           : stats.status === 429
             ? "模型服务限流，等待重试"
             : "模型服务暂时不可用，等待重试",
@@ -211,9 +213,17 @@ async function execute(job: ActiveJob, signal: AbortSignal) {
   }
   let bundle;
   try {
-    bundle = await parseProject(content);
+    bundle = await parseProject(content, signal);
   } catch (error) {
-    if (!(error instanceof WorkbenchError) || error.status !== 502) throw error;
+    if (signal.aborted) return;
+    if (!(error instanceof WorkbenchError)) throw error;
+    if (error.status === 503)
+      return reject(
+        job,
+        new ModelFailure("validation_infra", error.message, "fail"),
+        stats,
+      );
+    if (error.status !== 502) throw error;
     const diagnostic = error instanceof OutputError ? error.diagnostic : {};
     console.warn(
       "PromptShip model output rejected",
@@ -226,12 +236,27 @@ async function execute(job: ActiveJob, signal: AbortSignal) {
     );
     return reject(
       job,
-      new ModelFailure("output", error.message, "correct"),
+      new ModelFailure(
+        error instanceof OutputError ? error.stage : "output_format",
+        error.message,
+        "correct",
+      ),
       stats,
-      JSON.stringify(diagnostic),
+      error instanceof OutputError && error.feedback
+        ? error.feedback
+        : JSON.stringify(diagnostic),
     );
   }
   if (signal.aborted) return;
+  if (bundle.risks.length)
+    console.info(
+      "PromptShip logic risk",
+      JSON.stringify({
+        generationId: job.id,
+        attempt: job.attempts,
+        risks: bundle.risks,
+      }),
+    );
   const saving = await database().query(
     `UPDATE generations SET phase='saving' WHERE ${owned}`,
     [job.id, job.lease],

@@ -53,6 +53,21 @@ try {
     WHERE g.created_at>=now()-interval '24 hours' GROUP BY 1,2,3,4,5 ORDER BY 1,2,3`)
       ).rows,
     );
+    console.log(
+      "近 24 小时校验失败的任务，按每种原因去重。同一任务可能有多种原因。",
+    );
+    console.table(
+      (
+        await client.query(`SELECT a.outcome,
+      count(DISTINCT g.id) AS affected,
+      count(DISTINCT g.id) FILTER (WHERE g.status='succeeded') AS recovered,
+      count(DISTINCT g.id) FILTER (WHERE g.status='failed') AS failed
+      FROM generation_attempts a JOIN generations g ON g.id=a.generation_id
+      WHERE g.created_at>=now()-interval '24 hours'
+        AND a.outcome IN ('output_format','output_files','typecheck','build','validation_infra')
+      GROUP BY a.outcome ORDER BY a.outcome`)
+      ).rows,
+    );
     console.table(
       (
         await client.query(`SELECT failure_code,count(*) AS failures FROM generations
