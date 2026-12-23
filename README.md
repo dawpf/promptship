@@ -27,6 +27,7 @@ npm run dev
 - `npm run check` 检查格式、ESLint、TypeScript、生产构建和 HTTP 冒烟测试。
 - 每次使用全新的独立测试数据库运行迁移，避免重复运行耗尽 24 小时调用额度。构建后执行 `npx playwright install chromium`，设置 `PROMPTSHIP_TEST_DATABASE_URL` 并运行 `npm run test:workbench`。如使用已配置 Rootless Podman 的独立 Linux 测试账户，可改用 `bash sandbox/ci.sh` 一并构建镜像、运行隔离探针、拉起测试服务并执行该集成测试。测试使用固定模型响应验证数据库、单次生成和失败后手动重试、版本、发布、项目搜索和永久删除，以及 Chromium 中的多标签页与预览刷新恢复。
 - 复测真实模型生成的两个产物时运行 `npm run test:generated -- GAME_PREVIEW_URL CHECKLIST_PREVIEW_URL`。2048 棋盘使用 `#board` 下的 `data-cell="0"` 到 `data-cell="15"` 及 `data-value`，状态以 `promptship.2048.state` 存储数字矩阵 `grid` 和分数。任务清单使用 `#add-form`、`#task-input`、`#task-list` 和以任务文字为可访问名称的复选框。
+- [星轨 2048 同版本验收](docs/2048/README.md)包含实测记录。运行 `node scripts/test-game-release.mjs docs/2048/receipt.json coverage/game` 复测预览及发布页面的资源摘要、开局、方向键、合并、计分、撤销、重开与终局恢复。录制时加 `RECORD_VIDEO=1`，在动作之间放慢操作以便观看。该样例以「游戏结束」提示终局，支持恢复满盘存档。
 - 按[组合验收场景](docs/PRODUCT.md#组合操作回归)使用独立样例执行 `npm run test:records -- budget=预览地址 task=预览地址 stock=预览地址 order=预览地址 cart=预览地址 contact=预览地址 board=预览地址`，可传其中一项。使用 Chromium 独立上下文复测桌面和手机宽度。下列控件约定只用于样例提示词。各行用 `.record`，全量汇总仅显示数值 `#total`，刷新保留数据。新增用 `#name`、`#add`，行内编辑、删除用 `.edit`、`.remove`，编辑时用 `#draft`、`#save`、`#cancel`，删除不弹窗。
   - budget 用 `#amount`、`#category`、`#filter`，分类为餐饮和交通。task 用 `.done` 和 `#filter`，筛选全部、已完成或未完成。stock 用 `#amount`、`#search`、`#sort` 升序。contact 用 `#phone`、`#search`。board 由 `.move` 在 `#todo` 和 `#done` 间移动。
   - order 用六条待处理订单 A01 至 A06，每页三条，`#prev`、`#next`、`.pick`、`#batch` 批量改为已完成。cart 用 `#tea`、`#sugar` 添加茶和糖，单价分别为 10 和 20，行内用 `.qty`、`.plus`、`.minus`。

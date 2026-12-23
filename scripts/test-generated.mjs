@@ -63,9 +63,30 @@ export async function checkGame(page, url) {
   const cells = game.locator("#board [data-cell]");
   const score = game.locator("#score");
 
+  const actions = [];
+  let scenario = "开局实玩";
+  async function state() {
+    const grid = await board();
+    assert.equal(grid.length, 16);
+    const label = await score.innerText();
+    assert.match(label, /^\d+$/);
+    const points = Number(label);
+    assert.ok(Number.isSafeInteger(points));
+    return { grid, score: points };
+  }
+
+  async function act(action, perform) {
+    const before = await state();
+    const at = new Date().toISOString();
+    await perform();
+    const after = await state();
+    actions.push({ at, scenario, action, before, after });
+    return after;
+  }
+
   async function move(key) {
     await game.locator("#board").click();
-    await page.keyboard.press(key);
+    return act(key, () => page.keyboard.press(key));
   }
 
   async function seed(grid) {
@@ -103,6 +124,56 @@ export async function checkGame(page, url) {
     );
   }
 
+  function assertFresh({ grid, score }) {
+    assert.equal(grid.filter(Boolean).length, 2);
+    assert.ok(grid.every((tile) => [0, 2, 4].includes(tile)));
+    assert.equal(score, 0);
+  }
+
+  // Start with a real game before restoring any controlled edge cases.
+  await page.goto(url);
+  assertFresh(await state());
+  for (const key of [
+    "ArrowLeft",
+    "ArrowUp",
+    "ArrowRight",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowDown",
+    "ArrowRight",
+    "ArrowUp",
+  ]) {
+    await move(key);
+  }
+  const total = (grid) => grid.reduce((a, b) => a + b, 0);
+  let moved = false;
+  for (const { before, after } of actions) {
+    const increase = total(after.grid) - total(before.grid);
+    if (increase === 0) assert.deepEqual(after, before);
+    else {
+      assert.ok([2, 4].includes(increase));
+      moved = true;
+    }
+  }
+  assert.ok(moved);
+  async function checkReload() {
+    const played = await state();
+    await page.waitForFunction(
+      ({ pathname, played }) => {
+        const saved = JSON.parse(
+          globalThis.localStorage.getItem("promptship:" + pathname) ?? "{}",
+        );
+        const value = JSON.parse(saved["promptship.2048.state"] ?? "{}");
+        return (
+          value.score === played.score &&
+          JSON.stringify(value.grid?.flat()) === JSON.stringify(played.grid)
+        );
+      },
+      { pathname, played },
+    );
+    assert.deepEqual(await act("reload", () => page.reload()), played);
+  }
+  await checkReload();
   const empty = [0, 0, 0, 0];
   const scenarios = [
     {
@@ -138,9 +209,9 @@ export async function checkGame(page, url) {
   ];
 
   for (const { key, before, after, score: points } of scenarios) {
+    scenario = points ? "双组合并" : "纯滑动";
     await seed(before);
-    await move(key);
-    const actual = await board();
+    const { grid: actual } = await move(key);
     const expected = after.flat();
     const spawns = actual.filter((value, index) => value && !expected[index]);
     assert.deepEqual(
@@ -153,21 +224,48 @@ export async function checkGame(page, url) {
     assert.equal(Number(await score.textContent()), points, key + " score");
   }
 
-  await game.locator("#undo").click();
+  await act("undo", () => game.locator("#undo").click());
   assert.deepEqual(await board(), scenarios.at(-1).before.flat(), "Undo board");
   assert.equal(Number(await score.textContent()), 0);
+  scenario = "无效移动";
   await seed([[2, 4, 0, 0], empty, empty, empty]);
   const unchanged = await board();
   await move("ArrowLeft");
   assert.deepEqual(await board(), unchanged, "No-op board");
   assert.equal(Number(await score.textContent()), 0);
 
+  scenario = "合并后重开";
   await seed(scenarios.at(-1).before);
   await move("ArrowLeft");
   assert.equal(Number(await score.textContent()), 8);
-  await game.locator("#new-game").click();
-  assert.equal((await board()).filter(Boolean).length, 2);
-  assert.equal(Number(await score.textContent()), 0);
+  assertFresh(await act("new-game", () => game.locator("#new-game").click()));
+
+  // The only empty cell after merging the eights borders 8 and 16.
+  // Either random value (2 or 4) leaves no legal moves.
+  const end = [
+    [2, 4, 2, 4],
+    [4, 2, 4, 2],
+    [2, 4, 2, 8],
+    [4, 2, 8, 8],
+  ];
+  scenario = "满盘与终局";
+  await seed(end);
+  const over = game.getByText(/^(游戏结束|方阵已满)$/);
+  assert.equal(await over.isVisible(), false);
+  const final = await move("ArrowLeft");
+  assert.deepEqual(final.grid.slice(0, 15), [...end.flat().slice(0, 14), 16]);
+  assert.ok([2, 4].includes(final.grid[15]));
+  assert.equal(final.score, 16);
+  await over.waitFor();
+  await checkReload();
+  await over.waitFor();
+  assert.deepEqual(
+    await act("ArrowRight", () => page.keyboard.press("ArrowRight")),
+    final,
+  );
+  assertFresh(await act("restart", () => game.locator("#new-game").click()));
+  await over.waitFor({ state: "hidden" });
+  return actions;
 }
 
 if (import.meta.main) {

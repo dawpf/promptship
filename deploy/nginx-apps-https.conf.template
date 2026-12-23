@@ -7,8 +7,15 @@ server {
     ssl_certificate_key /var/lib/promptship/acme/certificates/__PROMPTSHIP_DOMAIN__.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
+    # The application host never serves the workbench or its API.
+    location ~ ^/(promptship/?)?$ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 404; }
+        return 302 https://kaduor.com/promptship;
+    }
+
     location / {
-        proxy_pass http://127.0.0.1:3217/promptship/;
+        proxy_pass http://promptship_web/promptship/;
+        proxy_next_upstream error;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header Cookie "";

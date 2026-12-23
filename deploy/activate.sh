@@ -13,8 +13,11 @@ release="$base/releases/$revision"
 current="$base/current"
 service=promptship.service
 staging=
+standby=promptship-standby.service
+standby_started=false
 switch_dir=
 cleanup() {
+  if $standby_started; then systemctl stop "$standby"; fi
   if [[ -n $staging ]]; then rm -rf -- "$staging"; fi
   if [[ -n $switch_dir ]]; then rm -rf -- "$switch_dir"; fi
 }
@@ -49,16 +52,17 @@ fi
 previous=$(readlink "$current" || true)
 
 healthy() {
-  local response
-  response=$(curl -fsS --max-time 2 http://127.0.0.1:3217/promptship/healthz 2>/dev/null ||
-    curl -fsS --max-time 2 http://127.0.0.1:3217/healthz 2>/dev/null) &&
+  local response port=${1:-3217}
+  response=$(curl -fsS --max-time 2 "http://127.0.0.1:$port/promptship/healthz" 2>/dev/null ||
+    curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" 2>/dev/null) &&
     [[ $response == '{"service":"promptship","status":"ok"}' ]]
 }
 
 wait_for_health() {
   local attempt
   for ((attempt = 0; attempt < 20; attempt++)); do
-    if healthy; then return 0; fi
+    if [[ -n ${1:-} ]] && ! systemctl is-active --quiet "$standby"; then return 1; fi
+    if healthy "$@"; then return 0; fi
     sleep 1
   done
   return 1
@@ -104,6 +108,19 @@ restore_builder() {
   fi
 }
 if [[ -f $release/deploy/builder.sh ]] && ! bash "$release/deploy/builder.sh" "$release"; then
+  restore_builder
+  exit 1
+fi
+# Keep serving the previous release until the replacement answers directly.
+warm_standby() {
+  [[ -n $previous && -f /etc/nginx/conf.d/promptship-upstream.conf ]] || return 0
+  [[ -z $(ss -lntH 'sport = :3218') ]] || return 1
+  systemctl start "$standby" || return 1
+  standby_started=true
+  wait_for_health 3218
+}
+if ! warm_standby; then
+  echo "Standby unavailable, keeping the current workbench." >&2
   restore_builder
   exit 1
 fi

@@ -1,0 +1,49 @@
+{
+  "workbench": "https://kaduor.com/promptship",
+  "commit": "bb32cb610fe0b2fb6ab7c460f1baf3a7ce30fcb7",
+  "startedAt": "2026-12-23T14:31:48.595Z",
+  "responseAt": "2026-12-23T14:32:18.169Z",
+  "duration": 29574,
+  "chromium": "160.0.8195.19",
+  "project": "e839db1c-5188-4227-88ec-fea2d379379a",
+  "generation": "8bd06e22-2d70-4112-bc13-1c24665e7fd1",
+  "version": 3,
+  "preview": "https://apps.kaduor.com/preview/9ff6d232-9e47-43c5-ba5c-c1d5741c1363",
+  "published": "https://apps.kaduor.com/p/beca89ae-3954-4505-9624-86df00a5a065",
+  "build": {
+    "id": "be1ad5fc-ceea-4bf7-90c9-0c0350279996",
+    "digest": "737c28471cbf129bf31ed0bf1f576ce7e824ce991c468469425ee3da02b530c0",
+    "inputs": [
+      "src/App.tsx",
+      "src/components/Board.tsx",
+      "src/game/logic.ts",
+      "src/game/storage.ts",
+      "src/main.tsx",
+      "src/styles/app.css"
+    ],
+    "report": {
+      "name": "ps-build-be1ad5fc-ceea-4bf7-90c9-0c0350279996",
+      "peak": 58449920,
+      "image": "cf1da0ed1127ce088678fd5b84d074395ed6fdb3b6041a92235046cea6d4a2ef",
+      "cleaned": true,
+      "elapsed": 948,
+      "exitCode": 0,
+      "cleanupMs": 91,
+      "compileMs": 492
+    },
+    "outputs": [
+      {
+        "path": "application.js",
+        "bytes": 230505,
+        "sha256": "7e6b3973cc4bc60b3fc0f79fae0879f71da28c540877c5be973c9c9214708e15"
+      },
+      {
+        "path": "application.css",
+        "bytes": 5894,
+        "sha256": "0b74b8238a571cbc7a776355588ca775a161180b5e49f71ae8a79d300f43629b"
+      }
+    ],
+    "startedAt": "2026-12-23T22:32:17.076482+08:00",
+    "finishedAt": "2026-12-23T22:32:18.145736+08:00"
+  }
+}

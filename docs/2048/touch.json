@@ -1,0 +1,58 @@
+{
+  "buildId": "be1ad5fc-ceea-4bf7-90c9-0c0350279996",
+  "browser": "160.0.8195.19",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "steps": [
+    {
+      "url": "https://apps.kaduor.com/preview/9ff6d232-9e47-43c5-ba5c-c1d5741c1363",
+      "name": "left",
+      "before": [0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "after": [2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0]
+    },
+    {
+      "url": "https://apps.kaduor.com/preview/9ff6d232-9e47-43c5-ba5c-c1d5741c1363",
+      "name": "right",
+      "before": [0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "after": [0, 0, 2, 4, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "url": "https://apps.kaduor.com/preview/9ff6d232-9e47-43c5-ba5c-c1d5741c1363",
+      "name": "up",
+      "before": [0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0],
+      "after": [2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0]
+    },
+    {
+      "url": "https://apps.kaduor.com/preview/9ff6d232-9e47-43c5-ba5c-c1d5741c1363",
+      "name": "down",
+      "before": [0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0],
+      "after": [0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 2, 0]
+    },
+    {
+      "url": "https://apps.kaduor.com/p/beca89ae-3954-4505-9624-86df00a5a065",
+      "name": "left",
+      "before": [0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "after": [2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    },
+    {
+      "url": "https://apps.kaduor.com/p/beca89ae-3954-4505-9624-86df00a5a065",
+      "name": "right",
+      "before": [0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "after": [0, 0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]
+    },
+    {
+      "url": "https://apps.kaduor.com/p/beca89ae-3954-4505-9624-86df00a5a065",
+      "name": "up",
+      "before": [0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0],
+      "after": [2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    },
+    {
+      "url": "https://apps.kaduor.com/p/beca89ae-3954-4505-9624-86df00a5a065",
+      "name": "down",
+      "before": [0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0],
+      "after": [0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 4, 0, 0, 0]
+    }
+  ]
+}
