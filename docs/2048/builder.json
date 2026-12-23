@@ -1,0 +1,11 @@
+{
+  "id": "be1ad5fc-ceea-4bf7-90c9-0c0350279996",
+  "name": "ps-build-be1ad5fc-ceea-4bf7-90c9-0c0350279996",
+  "image": "cf1da0ed1127ce088678fd5b84d074395ed6fdb3b6041a92235046cea6d4a2ef",
+  "exitCode": 0,
+  "elapsed": 948,
+  "cleaned": true,
+  "cleanupMs": 91,
+  "peak": 58449920,
+  "compileMs": 492
+}

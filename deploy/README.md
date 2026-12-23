@@ -6,7 +6,7 @@
 
 将 `promptship.service` 安装到 `/etc/systemd/system/`，执行 `systemctl daemon-reload`。应用绑定环回地址，由现有 Nginx 提供公网入口。
 
-工作台复用 `kaduor.com` 的 HTTPS 证书。在其现有 HTTPS 站点块中包含 `nginx-workbench-path.conf`，只将 `/promptship` 及其子路径转给 PromptShip。保留同机项目已有的路径配置。
+先按下节准备 `nginx-upstream.conf`。工作台复用 `kaduor.com` 的 HTTPS 证书。在其现有 HTTPS 站点块中包含 `nginx-workbench-path.conf`，只将 `/promptship` 及其子路径转给 PromptShip。保留同机项目已有的路径配置。
 
 为 `apps.kaduor.com` 增加指向本机公网 IP 的 DNS A 记录。将 `nginx-http.conf.template` 和 `nginx-apps-https.conf.template` 中的 `__PROMPTSHIP_DOMAIN__` 替换为 `apps.kaduor.com`。先将 HTTP 配置安装为 `/etc/nginx/conf.d/promptship-apps-http.conf`，执行 `nginx -t` 后平滑重载。
 
@@ -20,7 +20,29 @@ install -d -m 700 /var/lib/promptship/acme
   --http --http.webroot /var/lib/promptship/acme-http --http-timeout 15
 ```
 
-将 HTTPS 模板安装为 `/etc/nginx/conf.d/promptship-apps-https.conf` 后，执行 `nginx -t` 并平滑重载。将 `reload-nginx.sh` 安装为 `/opt/promptship/bin/reload-nginx.sh`，将证书 service 和 timer 安装到 `/etc/systemd/system/`。为产物域名启用一组独立的续期单元，将续期单元的 `EnvironmentFile` 指向仅包含 `PROMPTSHIP_DOMAIN=apps.kaduor.com` 的环境文件。证书续期时，钩子先检查 Nginx 配置，再平滑重载。
+先按下节配置上游与备用服务。将 HTTPS 模板安装为 `/etc/nginx/conf.d/promptship-apps-https.conf` 后，执行 `nginx -t` 并平滑重载。将 `reload-nginx.sh` 安装为 `/opt/promptship/bin/reload-nginx.sh`，将证书 service 和 timer 安装到 `/etc/systemd/system/`。为产物域名启用一组独立的续期单元，将续期单元的 `EnvironmentFile` 指向仅包含 `PROMPTSHIP_DOMAIN=apps.kaduor.com` 的环境文件。证书续期时，钩子先检查 Nginx 配置，再平滑重载。
+
+## 入口与发布切换
+
+在上述 Nginx 模板生效前，将 `nginx-upstream.conf` 安装为 `/etc/nginx/conf.d/promptship-upstream.conf`。工作台和产物站点共用此上游。只在 PromptShip 的路径上把 www 入口归一到主域。直接打开产物域名的根路径、`/promptship` 或 `/promptship/` 时，GET 和 HEAD 跳转到工作台，不传递查询参数。其他路径仍执行原来的产物域名限制。
+
+确认 3218 环回端口空闲，安装临时服务单元。主单元或附加组变化时同步更新备用单元。它只在切换期间运行，不设开机自启。
+
+```sh
+cd /etc/systemd/system
+sed -e 's/--port 3217/--port 3218/' -e 's/Restart=on-failure/Restart=no/' \
+  -e '/^Restart=no/a SuccessExitStatus=143' -e '/^\[Install\]/,$d' promptship.service > promptship-standby.service
+install -d promptship-standby.service.d
+for f in /etc/systemd/system/promptship.service.d/*.conf; do
+  if test -f "$f"; then ln -sfn "$f" promptship-standby.service.d/; fi
+done
+systemctl daemon-reload
+systemctl show promptship-standby -p SupplementaryGroups
+```
+
+在部署机以非特权账户运行 `bash deploy/test-entry.sh`，需要本机 3217 正常、13217 空闲。测试用独立 Nginx 配置模拟主上游拒接，验证备用路由、域名跳转及 API 隔离。备份原配置，核对仅有 PromptShip 上游和两个专用片段变动，执行 `nginx -t` 后平滑重载。回退时先恢复原工作台片段和产物站点，再移除新增的上游文件并重新检查和平滑重载。
+
+激活脚本在切换前启动旧版备用进程并直连检查健康，失败则中止。Nginx 优先访问 3217，连接失败时尝试 3218，未开启非幂等请求重放。主进程健康或完成回退后停止备用服务。它覆盖发布时新连接的短暂空档，不能保护已中断的请求、主机宕机或外部网络。发布前仍要确认没有生成和打包任务，切换时从外部持续检查工作台及产物。首次安装没有旧版本可供备用。
 
 ## 工作台业务配置
 
